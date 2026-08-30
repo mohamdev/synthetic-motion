@@ -1,0 +1,23 @@
+# Pinned third-party Kimodo revision.
+#
+# Single source of truth for BOTH scripts/bootstrap_kimodo.sh (shell `source`)
+# and synthmotion.pins (Python).  Keep it strictly KEY=VALUE, no spaces, no
+# quoting, no shell expansion.
+#
+# Update procedure: bump the value, re-run scripts/bootstrap_kimodo.sh, re-run
+# the integration test, then record the date in THIRD_PARTY_NOTICES.md.
+
+KIMODO_REPO_URL=https://github.com/nv-tlabs/kimodo.git
+KIMODO_GIT_REV=1aece8c124d73d255ceff5086d983b844c9f4e94
+KIMODO_GIT_REV_DATE=2026-07-13
+
+# Motion-generation checkpoint. NVIDIA Open Model License, marked commercial-ready.
+KIMODO_CHECKPOINT_REPO=nvidia/Kimodo-SOMA-RP-v1.1
+KIMODO_CHECKPOINT_REVISION=6c9233af1180b8151e3c4703477104af5dce9dd5
+
+# Text encoder. The LLM2Vec adapters are MIT, but they load base weights from
+# meta-llama/Meta-Llama-3-8B-Instruct, which is GATED on Hugging Face and
+# carries the Llama 3 Community License. See THIRD_PARTY_NOTICES.md.
+KIMODO_TEXT_ENCODER_BASE=McGill-NLP/LLM2Vec-Meta-Llama-3-8B-Instruct-mntp
+KIMODO_TEXT_ENCODER_PEFT=McGill-NLP/LLM2Vec-Meta-Llama-3-8B-Instruct-mntp-supervised
+KIMODO_TEXT_ENCODER_GATED_BASE=meta-llama/Meta-Llama-3-8B-Instruct

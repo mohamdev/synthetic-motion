@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------
+# Secrets. Never commit tokens.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.token
+hf_token*
+**/secrets/
+
+# ---------------------------------------------------------------------------
+# Third-party sources fetched by scripts/bootstrap_kimodo.sh.
+# Kimodo is a pinned external dependency, not part of our source tree.
+# ---------------------------------------------------------------------------
+/third_party/
+
+# ---------------------------------------------------------------------------
+# Model weights, caches, generated data. All large, all reproducible.
+# ---------------------------------------------------------------------------
+/checkpoints/
+/cache/
+/outputs/*
+!/outputs/.gitkeep
+*.npz
+*.bvh
+*.rrd
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+build/
+dist/
+.eggs/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store

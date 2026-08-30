@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synthmotion"
+version = "0.1.0"
+description = "Synthetic human motion + perception dataset generation pipeline"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+dependencies = [
+  "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+# Kimodo is a pinned external dependency. Prefer scripts/bootstrap_kimodo.sh,
+# which clones the same revision into third_party/ so the source stays readable
+# and debuggable. This extra exists for CI / container builds where a clone
+# directory is undesirable. Keep the rev in sync with kimodo.pin.
+kimodo = [
+  "kimodo @ git+https://github.com/nv-tlabs/kimodo.git@1aece8c124d73d255ceff5086d983b844c9f4e94",
+]
+viz = [
+  "rerun-sdk>=0.20",
+]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.6",
+  "mypy>=1.11",
+]
+
+[project.scripts]
+synthmotion-generate = "synthmotion.cli.generate:main"
+synthmotion-demo = "synthmotion.cli.demo:main"
+synthmotion-preflight = "synthmotion.cli.preflight:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = ["B008"]
+
+[tool.mypy]
+# No python_version pin: numpy's bundled stubs use 3.12-only syntax, so mypy has
+# to run under the interpreter it is checking. Development targets 3.12.
+files = ["src/synthmotion"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+# The Kimodo adapter talks to an untyped third-party API; full strictness there
+# would only produce noise. Everything upstream of the adapter is typed.
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "synthmotion.generators.*"
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "integration: requires Kimodo, model weights and a GPU (deselected by default)",
+]
+addopts = "-m 'not integration' --strict-markers"
