@@ -115,6 +115,55 @@ class SkeletonDefinition:
         """Joint indices for a semantic group, or an empty tuple if undefined."""
         return tuple(self.groups.get(group_name, ()))
 
+    def chain_to_root(self, joint: int) -> tuple[int, ...]:
+        """Joint indices from ``joint`` up to and including the root.
+
+        The backbone of every pose-invariant measurement: a limb's chain is
+        fixed by the hierarchy, so callers can find a knee as "the joint between
+        the ankle and the hip" instead of hardcoding an index. For SOMA,
+        ``chain_to_root(ankle)`` yields ``(ankle, knee, hip, pelvis)``.
+
+        Raises:
+            ValidationError: If ``joint`` is out of range.
+        """
+        if not 0 <= joint < self.num_joints:
+            raise ValidationError(
+                f"Joint index {joint} out of range for skeleton {self.name!r} ({self.num_joints} joints)."
+            )
+        chain = [joint]
+        while self.parents[chain[-1]] >= 0:
+            chain.append(self.parents[chain[-1]])
+        return tuple(chain)
+
+    def descendants(self, joint: int) -> tuple[int, ...]:
+        """``joint`` and every joint beneath it in the hierarchy."""
+        found = {joint}
+        # Parents always precede children in Kimodo's ordering, but do not rely
+        # on it: iterate to a fixed point instead.
+        changed = True
+        while changed:
+            changed = False
+            for index, parent in enumerate(self.parents):
+                if parent in found and index not in found:
+                    found.add(index)
+                    changed = True
+        return tuple(sorted(found))
+
+    def body_joints(self) -> tuple[int, ...]:
+        """Joints with the finger chains collapsed to the wrist.
+
+        SOMA's 77 joints are 50 fingers. For visualisation and review those are
+        noise; this keeps the wrist and drops everything below it. Derived from
+        the hand groups, so a skeleton without them is returned unchanged.
+        """
+        drop: set[int] = set()
+        for group in (GROUP_LEFT_HAND, GROUP_RIGHT_HAND):
+            indices = self.group(group)
+            if len(indices) > 1:
+                wrist = indices[0]
+                drop.update(set(self.descendants(wrist)) - {wrist})
+        return tuple(i for i in range(self.num_joints) if i not in drop)
+
     def bones(self) -> tuple[tuple[int, int], ...]:
         """``(parent, child)`` index pairs, excluding the root. Useful for line rendering."""
         return tuple((parent, child) for child, parent in enumerate(self.parents) if parent >= 0)

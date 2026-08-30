@@ -45,45 +45,106 @@ MAX_DURATION_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
+class PromptSegment:
+    """One timed segment of a multi-part motion.
+
+    Kimodo generates a sequence of prompts as consecutive segments blended at
+    the seams. Keeping segments explicit (rather than pasting one long sentence)
+    means we know which frames were *asked* to contain which action, so the
+    validator can check each part where it was requested instead of hunting for
+    it across the whole clip.
+    """
+
+    prompt: str
+    duration_seconds: float
+
+    def __post_init__(self) -> None:
+        if not self.prompt or not self.prompt.strip():
+            raise ConfigurationError("Segment prompt must be a non-empty string.")
+        if not np.isfinite(self.duration_seconds) or self.duration_seconds <= 0:
+            raise ConfigurationError(
+                f"Segment duration_seconds must be positive and finite; got "
+                f"{self.duration_seconds!r} for {self.prompt!r}."
+            )
+
+    def num_frames(self, fps: float) -> int:
+        return max(1, int(round(self.duration_seconds * fps)))
+
+
+@dataclass(frozen=True)
 class MotionGenerationRequest:
-    """One text-to-motion request.
+    """One text-to-motion request, of one or more timed segments.
 
     Attributes:
         prompt: Natural-language description of the motion. Must be non-empty.
-        duration_seconds: Requested clip length. The realised frame count is
-            ``round(duration_seconds * fps)`` and is reported in the metadata.
+            With ``segments`` set this is the human-readable summary of the whole
+            clip; the segments carry what is actually sent to the model.
+        duration_seconds: Clip length for a single-segment request. Ignored when
+            ``segments`` is set, where the total is the sum of the segments.
         seed: RNG seed. ``None`` means non-deterministic.
         num_samples: Number of independent samples to draw for this prompt.
-        semantics: Free-form structured labels carried through to the metadata.
-            Reserved for the future ``SemanticMotionSpec``; unused for now.
+        segments: Ordered segments. Empty means a single segment built from
+            ``prompt`` and ``duration_seconds``.
+        semantics: Structured labels carried through to the metadata. Populated
+            from a :class:`~synthmotion.semantics.spec.SemanticMotionSpec`.
     """
 
     prompt: str
     duration_seconds: float = 4.0
     seed: int | None = None
     num_samples: int = 1
+    segments: tuple[PromptSegment, ...] = ()
     semantics: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.prompt or not self.prompt.strip():
             raise ConfigurationError("prompt must be a non-empty string.")
-        if not np.isfinite(self.duration_seconds) or self.duration_seconds <= 0:
+        if not self.segments:
+            if not np.isfinite(self.duration_seconds) or self.duration_seconds <= 0:
+                raise ConfigurationError(
+                    f"duration_seconds must be a positive finite number; got {self.duration_seconds!r}."
+                )
+        if self.total_duration_seconds > MAX_DURATION_SECONDS:
             raise ConfigurationError(
-                f"duration_seconds must be a positive finite number; got {self.duration_seconds!r}."
-            )
-        if self.duration_seconds > MAX_DURATION_SECONDS:
-            raise ConfigurationError(
-                f"duration_seconds={self.duration_seconds} exceeds the {MAX_DURATION_SECONDS} s "
-                "limit of the Kimodo models. Generate several clips and stitch them instead."
+                f"Total duration {self.total_duration_seconds:.2f} s exceeds the "
+                f"{MAX_DURATION_SECONDS} s limit of the Kimodo models. Generate several "
+                "clips and stitch them instead."
             )
         if self.num_samples < 1:
             raise ConfigurationError(f"num_samples must be >= 1; got {self.num_samples}.")
         if self.seed is not None and not 0 <= self.seed < 2**32:
             raise ConfigurationError(f"seed must fit in uint32; got {self.seed}.")
 
+    @property
+    def resolved_segments(self) -> tuple[PromptSegment, ...]:
+        """The segments to generate; always at least one."""
+        if self.segments:
+            return self.segments
+        return (PromptSegment(prompt=self.prompt, duration_seconds=self.duration_seconds),)
+
+    @property
+    def total_duration_seconds(self) -> float:
+        if self.segments:
+            return float(sum(s.duration_seconds for s in self.segments))
+        return float(self.duration_seconds)
+
     def num_frames(self, fps: float) -> int:
-        """Frame count this request maps to at ``fps``. Always at least 1."""
-        return max(1, int(round(self.duration_seconds * fps)))
+        """Total frame count this request maps to at ``fps``."""
+        return sum(segment.num_frames(fps) for segment in self.resolved_segments)
+
+    def segment_frame_bounds(self, fps: float) -> tuple[tuple[int, int], ...]:
+        """``(start, end)`` frame index per segment, end-exclusive.
+
+        These bounds are what lets the validator ask "was there a jump *in the
+        jump segment*" rather than "was there a jump anywhere".
+        """
+        bounds = []
+        cursor = 0
+        for segment in self.resolved_segments:
+            frames = segment.num_frames(fps)
+            bounds.append((cursor, cursor + frames))
+            cursor += frames
+        return tuple(bounds)
 
 
 @dataclass(frozen=True)

@@ -18,6 +18,7 @@ from .types import (
     GenerationMetadata,
     MotionGenerationRequest,
     MotionSequence,
+    PromptSegment,
 )
 
 __all__ = [
@@ -35,5 +36,6 @@ __all__ = [
     "MotionGenerationRequest",
     "MotionGenerator",
     "MotionSequence",
+    "PromptSegment",
     "SkeletonDefinition",
 ]

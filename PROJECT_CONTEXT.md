@@ -10,9 +10,9 @@ were made, and *what is safe to change*.
 Keep it current. When you make a decision that a future reader would otherwise
 have to reverse-engineer, record it here.
 
-- Last substantive update: **2026-08-30**
-- Status: **iteration 1 complete and fully verified** — Kimodo text-to-motion
-  integrated behind our own abstraction, real prompts producing correct motion.
+- Last substantive update: **2026-08-30** (iteration 2)
+- Status: **iteration 2 complete** — semantic spec, action taxonomy, motion
+  validator and human review tool on top of the verified Kimodo integration.
   See [What is implemented](#what-is-implemented).
 
 ---
@@ -69,16 +69,16 @@ dataset live elsewhere. Do not add training code for them here.
 ## 2. Target pipeline
 
 ```
-SemanticMotionSpec              (not implemented — free-form + structured intent)
+SemanticMotionSpec              (IMPLEMENTED — structured intent, 47 actions)
         |
         v
-Kimodo motion generation        (IMPLEMENTED — this iteration)
+Kimodo motion generation        (IMPLEMENTED — multi-segment, one segment per phase)
         |
         v
 Canonical MotionSequence        (IMPLEMENTED — the pipeline's central contract)
         |
         v
-Motion semantic / kinematic validation      (not implemented)
+Motion semantic / kinematic validation      (IMPLEMENTED — MotionValidator + review tool)
         |
         v
 Retargeting to a renderer-compatible avatar (not implemented)
@@ -356,6 +356,105 @@ drop, means the conditioning is broken.
 
 ---
 
+## 7b. Semantics, validation and review (iteration 2)
+
+The problem this solves: a prompt string alone cannot be checked, varied or used
+as a label. Asking for a "jump squat" and receiving a squat with no jump was a
+silent failure — the clip looked fine and would have poisoned the dataset.
+
+### The one idea worth keeping
+
+The catalog defines each action *and* the measurable expectations a correct
+performance must satisfy, in the same place:
+
+```
+    SemanticMotionSpec ──▶ prompt text        (what Kimodo receives)
+                       ──▶ expectations       (what MotionValidator checks)
+                       ──▶ semantic labels    (what the dataset stores)
+```
+
+Because "how we ask for a jump" sits next to "how we know we got one", a missing
+jump is a detectable defect rather than something a human must notice. Adding an
+action is data (`semantics/catalog.py`), not code.
+
+### Phases are separate generation segments
+
+A composite spec (`squat → jump → idle`) is generated as *separate Kimodo prompt
+segments*, not one run-on sentence. The generator records each segment's frame
+window in the clip's provenance, so the validator checks each phase over the
+frames that were asked to contain it.
+
+This is not a detail. In testing, `walk → turn_in_place → walk` produced a clip
+where the model kept walking 5.8 m during the "turn in place" phase. A whole-clip
+check would have passed it — there was walking, and there was turning. Only
+per-phase windows catch it.
+
+### Severity policy
+
+Deliberate and worth preserving:
+
+* **ERROR** — the defining event is absent. No flight phase in a jump, no depth
+  in a squat, no travel in a walk. The clip does not show what was asked for.
+* **WARNING** — the right action, performed to a debatable degree. Speed above
+  the expected band, a shallow-ish forward hinge. A human should look.
+* An **unmeasurable** check never passes silently; it downgrades to SUSPECT.
+
+Verdicts: PASS / SUSPECT / FAIL. SUSPECT is the review queue.
+
+### Signals are ratios and rates, never metres and totals
+
+`root_height_ratio` is pelvis height over leg length, so "deep squat ≤ 0.58"
+holds for any skeleton. `mean_speed_mps` rather than displacement, so a bound
+holds for a 2 s and a 6 s phase alike. Joints are resolved through hierarchy
+queries (`chain_to_root`, `descendants`) — the knee is "the joint between the
+ankle and the hip", the chest is "the deepest common ancestor of the wrists" —
+so nothing breaks if the skeleton changes.
+
+### The human is in the loop to fix the pipeline, not to grade clips
+
+`synthmotion-review` serves a local browser app: 3D skeleton with orbit and
+scrub, a phase-banded timeline plotting root height, contacts and airborne
+frames, the validator's findings, and a verdict form. Reviews are append-only
+JSONL.
+
+The two tags that close the loop:
+
+* **`mislabelled`** — the motion is fine, the validator is wrong. Move a
+  threshold in the catalog, then `synthmotion-review --revalidate` re-checks the
+  whole batch without regenerating anything.
+* **`missing_action` / `wrong_action`** — the motion is genuinely wrong. Change
+  the prompt phrasing.
+
+Telling those two apart is the entire reason a human is in the loop.
+`ReviewRecord.agrees_with_validator` makes disagreement countable, and the review
+app has a "Disagreements" filter.
+
+### What a first real batch found
+
+13 clips, one seed. 6 pass, 4 suspect, 3 fail — and every failure was genuine:
+
+| clip | finding |
+| --- | --- |
+| `jump_squat` (deep) | flight_time 0.0 — **the originally reported bug, caught automatically** |
+| `idle_stand → squat → idle_stand` | third phase never stands back up (root ratio 0.516) |
+| `walk → turn_in_place → walk` | travelled 5.8 m during "turn in place" |
+
+Two bugs in our own code surfaced from that batch and are fixed:
+
+1. **Kimodo can emit an all-zero foot-contact track.** Taken at face value it
+   claims the figure was airborne for the whole clip, zeroing every
+   contact-derived signal. Signals now fall back to foot-height geometry when a
+   contact track contains no contact anywhere.
+2. **A floating figure passed every check.** The floor level is estimated from
+   the 5th percentile of foot height, which follows the figure — so a walk
+   hovering 14 cm above the ground looked perfectly grounded. Added
+   `ground_offset_m`, measured against absolute world Y.
+
+**Thresholds are provisional.** They were sanity-checked against measured
+baselines from a real walk, deep squat and vertical jump — enough to reject
+bounds that separate nothing — but they are not fitted to a labelled corpus.
+The review disagreements are what should drive them.
+
 ## 8. The text encoder
 
 **Resolved 2026-08-30.** Access to `meta-llama/Meta-Llama-3-8B-Instruct` was
@@ -399,25 +498,17 @@ produces are tagged `stub_text_encoder: True` and follow no prompt.
 
 ## 9. What remains
 
-Roughly in dependency order. None of it is started.
+Roughly in dependency order.
 
-1. **`SemanticMotionSpec`** — structured intent (`action`, `attributes`,
-   `prompt`) that renders down to a Kimodo prompt and is retained as labels.
-   `MotionGenerationRequest.semantics` and `GenerationMetadata.extra` are the
-   hooks already in place.
-2. **`MotionValidator`** — squat depth, jump takeoff/flight/landing, foot-contact
-   consistency, velocity and acceleration limits, phase detection. Must consume
-   `MotionSequence` + `SkeletonDefinition` only. This is what turns "the model
-   generated something" into "the clip actually shows a deep squat". The
-   measurements in §7 (root-height drop, horizontal travel, contact fraction) are
-   the crude version of exactly these checks and are the natural starting point.
-
-   One trap, already paid for once: **bounding-box height is not a scale check.**
-   The same skeleton measures 0.85 m tall at the bottom of a squat and 1.82 m
-   mid-jump. Anything asking "is this a plausible human?" must use pose-invariant
-   quantities — summed bone lengths along a chain are rigid and measured
-   identically (0.989 m hip-to-ankle) across all three smoke motions. See
-   `_chain_length_to_root` in the integration test.
+1. **Threshold tuning from review data.** The highest-value next step and the
+   cheapest. Review a few hundred clips, export with
+   `synthmotion-review <batch> --export reviews.json`, and move the catalog
+   thresholds where humans and the validator disagree. `--revalidate` re-checks a
+   batch without regenerating.
+2. **Prompt repair.** Review comments and `missing_action` / `wrong_action` tags
+   say which phrasings the model does not follow. Feeding that back into the
+   catalog templates (and possibly alternative phrasings per action) is the other
+   half of the loop. Currently manual.
 3. **Retargeting** — SOMA 77 to a renderer-compatible avatar rig. Expect an
    up-axis change (Y-up to Z-up) here or at the renderer.
 4. **Renderer interface + Omniverse Replicator** — scenes, avatars, lighting,
@@ -425,14 +516,20 @@ Roughly in dependency order. None of it is started.
 5. **Ground-truth extraction** — RGB, depth, segmentation, 2D/3D pose,
    visibility, calibration, motion vectors.
 6. **Dataset writer** — the final format, still undecided. Deliberately not
-   designed yet; NPZ is an interchange artifact, not a commitment.
+   designed yet; NPZ and the batch index are interchange artifacts, not a
+   commitment.
 7. **Kimodo constraints** — the model accepts keyframe poses, end-effector
-   targets and 2D paths. `KimodoMotionGenerator` currently passes an empty
-   constraint list. Wiring these up is how you get controlled variation
-   (same action, different trajectories) rather than pure sampling.
+   targets and 2D paths. `KimodoMotionGenerator` still passes an empty constraint
+   list. Wiring these up is how to get controlled variation (same action,
+   prescribed trajectory) instead of pure sampling, and would fix cases like
+   "turn in place" drifting across the floor.
 8. **Text embedding cache / encoder service** — see §8. Needed before any
    dataset-scale run; not needed for prompt iteration. The service config path
    (`text_encoder_mode="api"`) exists but is untested.
+9. **Catalog breadth.** 47 actions is a solid base, not a foundation-model
+   taxonomy. Growth should be driven by what the validator and reviewers show the
+   model can actually perform — adding actions Kimodo cannot do produces failed
+   clips, not data.
 
 ---
 
@@ -451,6 +548,11 @@ Roughly in dependency order. None of it is started.
 | Stub text encoder as an explicit, tagged flag | Lets the pipeline be validated under a credential blocker without ever letting garbage masquerade as a real clip. |
 | Two test tiers | Unit tests need no GPU and no weights (~1.5 s) so they can gate every commit; integration tests are opt-in via `-m integration`. |
 | `metadata.extra` for future fields | Later stages extend provenance without breaking old files or churning the dataclass. |
+| Expectations live beside the action that defines them | "How we ask for a jump" and "how we know we got one" cannot drift apart. Adding an action is data, not code. |
+| Phases are separate generation segments | The only way to know which frames were meant to contain which action. Catches right-actions-wrong-order, which whole-clip checks pass. |
+| Presence is an ERROR, degree is a WARNING | Keeps FAIL meaning "this clip does not show what was asked for" rather than "a number is outside a guessed band". |
+| Review store is append-only | A changed mind is a second observation, not an overwrite. The history is the tuning signal. |
+| Review app is stdlib + one HTML file | No web framework, no build step, no new dependency; a debug tool should not carry a toolchain. |
 | Dedicated conda env | Kimodo pins `transformers==5.1.0`; sharing an env with other projects on this machine would break them. |
 
 ### Things that look like bugs but are not

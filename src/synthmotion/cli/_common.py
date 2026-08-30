@@ -11,9 +11,15 @@ from ..config import DEFAULT_DIFFUSION_STEPS, DEFAULT_MODEL_NAME, DEFAULT_TEXT_E
 from ..errors import PreflightError, SynthMotionError
 
 
-def add_generation_args(parser: argparse.ArgumentParser) -> None:
-    """Add the flags that map onto :class:`KimodoConfig` and the request."""
-    parser.add_argument("--prompt", required=True, help="Text description of the motion to generate.")
+def add_generation_args(parser: argparse.ArgumentParser, *, prompt_required: bool = True) -> None:
+    """Add the flags that map onto :class:`KimodoConfig` and the request.
+
+    Args:
+        prompt_required: False for commands that get their prompts from a
+            corpus rather than the command line.
+    """
+    if prompt_required:
+        parser.add_argument("--prompt", required=True, help="Text description of the motion to generate.")
     parser.add_argument(
         "--duration", type=float, default=4.0, help="Clip length in seconds (max 10). Default: 4."
     )

@@ -199,7 +199,9 @@ class KimodoMotionGenerator(MotionGenerator):
         """Generate ``request.num_samples`` motions in a single batched call."""
         model = self._require_model()
         fps = float(model.fps)
-        num_frames = request.num_frames(fps)
+        segments = request.resolved_segments
+        segment_frames = [segment.num_frames(fps) for segment in segments]
+        num_frames = sum(segment_frames)
 
         if request.seed is not None:
             from kimodo.tools import seed_everything
@@ -212,16 +214,17 @@ class KimodoMotionGenerator(MotionGenerator):
             cfg_kwargs["cfg_weight"] = list(weights) if len(weights) > 1 else weights[0]
 
         log.info(
-            "Generating %d sample(s), %d frames @ %.0f fps, %d steps: %r",
+            "Generating %d sample(s), %d segment(s), %d frames @ %.0f fps, %d steps: %r",
             request.num_samples,
+            len(segments),
             num_frames,
             fps,
             self.config.diffusion_steps,
             request.prompt,
         )
         output = model(
-            [request.prompt],
-            [num_frames],
+            [segment.prompt for segment in segments],
+            segment_frames,
             num_denoising_steps=self.config.diffusion_steps,
             num_samples=request.num_samples,
             multi_prompt=True,
@@ -243,8 +246,19 @@ class KimodoMotionGenerator(MotionGenerator):
         self, request: MotionGenerationRequest, fps: float, num_frames: int
     ) -> GenerationMetadata:
         extra: dict[str, Any] = {
-            "requested_duration_seconds": request.duration_seconds,
+            "requested_duration_seconds": request.total_duration_seconds,
             "num_samples": request.num_samples,
+            "segments": [
+                {
+                    "prompt": segment.prompt,
+                    "duration_seconds": segment.duration_seconds,
+                    "start_frame": start,
+                    "end_frame": end,
+                }
+                for segment, (start, end) in zip(
+                    request.resolved_segments, request.segment_frame_bounds(fps), strict=True
+                )
+            ],
         }
         if request.semantics:
             extra["semantics"] = dict(request.semantics)

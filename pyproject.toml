@@ -34,9 +34,16 @@ dev = [
 synthmotion-generate = "synthmotion.cli.generate:main"
 synthmotion-demo = "synthmotion.cli.demo:main"
 synthmotion-preflight = "synthmotion.cli.preflight:main"
+synthmotion-corpus = "synthmotion.cli.corpus:main"
+synthmotion-batch = "synthmotion.cli.batch:main"
+synthmotion-review = "synthmotion.cli.review:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# The review app is a single self-contained HTML file served by review.server.
+synthmotion = ["review/*.html"]
 
 [tool.ruff]
 line-length = 110

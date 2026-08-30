@@ -2,9 +2,10 @@
 
 Synthetic human motion and perception dataset generation.
 
-Text prompt -> [NVIDIA Kimodo](https://github.com/nv-tlabs/kimodo) motion
-diffusion -> a canonical `MotionSequence` that later stages (validation,
-retargeting, rendering, dataset packaging) consume.
+Structured intent -> [NVIDIA Kimodo](https://github.com/nv-tlabs/kimodo) motion
+diffusion -> a canonical `MotionSequence` -> automatic validation -> human review.
+Later stages (retargeting, rendering, dataset packaging) consume the same
+`MotionSequence`.
 
 Research context and rationale: **[PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)**.
 Module layout: [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -184,10 +185,97 @@ with KimodoMotionGenerator(KimodoConfig(diffusion_steps=30)) as generator:
 
 ---
 
+## Generating a dataset batch
+
+The loop this repository exists for: describe motions structurally, generate
+them, let the validator flag the ones that did not come out right, and review
+what it flags.
+
+### 1. See what the catalog can ask for
+
+```bash
+synthmotion-corpus --actions          # 47 actions, their axes and checks
+synthmotion-corpus --preset core      # the prompts a corpus expands to
+synthmotion-corpus --preset full | wc -l
+```
+
+Actions live in [`semantics/catalog.py`](src/synthmotion/semantics/catalog.py).
+Each one owns its attribute axes, its prompt template, and the measurable
+expectations a correct performance must satisfy. Adding an action is data.
+
+### 2. Generate and validate a batch
+
+```bash
+synthmotion-batch --preset core --limit 40 --seeds 0 1 --out outputs/batch01
+```
+
+Each clip is generated, validated and indexed. Multi-phase specs
+(`squat → jump → idle`) are generated as **separate prompt segments**, and each
+phase is checked over the frames it was asked to occupy. Re-running skips clips
+that already exist, so an interrupted batch resumes.
+
+```
+[1/13] FAIL     jump_squat-deep__s0
+[2/13] pass     squat-forward-deep__s0
+...
+Validator: {'fail': 3, 'pass': 6, 'suspect': 4}
+```
+
+### 3. Review what it flagged
+
+```bash
+synthmotion-review outputs/batch01
+```
+
+Opens a local browser app: 3D skeleton with orbit and scrub, a phase-banded
+timeline plotting root height, foot contacts and airborne frames, the validator's
+findings per phase, and a verdict form.
+
+| key | action |
+| --- | --- |
+| `space` | play / pause |
+| `←` `→` | step a frame (`shift` for 10) |
+| `j` `k` | previous / next clip |
+| `1` `2` `3` | clean / poor / unusable |
+| `ctrl+enter` | save and advance |
+| `r` | reset the camera |
+
+Two tags matter most, because they point at different fixes:
+
+- **`mislabelled`** — the motion is fine, the validator is wrong. Move a
+  threshold in the catalog, then re-check the whole batch without regenerating:
+  `synthmotion-review outputs/batch01 --revalidate`
+- **`missing_action` / `wrong_action`** — the motion is genuinely wrong. Change
+  the prompt phrasing in the catalog and regenerate.
+
+### 4. Export the review data
+
+```bash
+synthmotion-review outputs/batch01 --export outputs/batch01/reviews.json
+```
+
+Reports verdict counts, tag counts, and how often the human and the validator
+disagreed. Disagreements are the signal worth acting on.
+
+### Validation, briefly
+
+Verdicts are **PASS / SUSPECT / FAIL**:
+
+- **FAIL** — the defining event is absent. No flight phase in a jump, no depth in
+  a squat, no travel in a walk.
+- **SUSPECT** — right action, debatable degree; or something could not be
+  measured. This is the review queue.
+- Signals are ratios and rates (`root_height_ratio`, `mean_speed_mps`), never
+  raw metres or totals, so a bound holds across body sizes and clip lengths.
+
+Thresholds are provisional and meant to be corrected by review data.
+
+---
+
 ## Testing
 
 ```bash
-# unit — no GPU, no weights, no network (~1.5 s)
+# unit — no GPU, no weights, no network (~2 s)
 pytest
 
 # integration — downloads the checkpoint, uses the GPU
@@ -252,7 +340,13 @@ Upstream gap at the pinned revision: `Kimodo._multiprompt` does not forward its
 ## Layout
 
 ```
-src/synthmotion/     our code
+src/synthmotion/
+  motion/        canonical types: MotionSequence, SkeletonDefinition
+  semantics/     SemanticMotionSpec, action catalog, corpus expansion
+  validation/    kinematic signals, MotionValidator, reports
+  review/        review store, local server, browser app
+  generators/    the Kimodo adapter (the only module that imports kimodo)
+  io/  visualization/  cli/
 tests/unit/          fast, no GPU        tests/integration/  opt-in, GPU
 scripts/             bootstrap + official demo launcher
 third_party/kimodo/  pinned external dependency (gitignored)

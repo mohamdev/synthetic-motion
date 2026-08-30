@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motion Review</title>
+<style>
+/* Single committed dark look: a 3D viewer is easier to read on a dark ground,
+   and this is a local desktop tool rather than a shared page. */
+:root {
+  --bg: #10141a;
+  --panel: #161c24;
+  --panel-2: #1d2531;
+  --line: #2a3441;
+  --ink: #e6edf3;
+  --ink-2: #a7b4c2;
+  --muted: #6e7d8d;
+  --accent: #5ec8d8;
+  --pass: #4ec97a;
+  --suspect: #e0b341;
+  --fail: #ef6f5c;
+  --left: #55a8ff;
+  --right: #ff9457;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-size: 13px; line-height: 1.5;
+  display: grid; grid-template-columns: 290px 1fr 360px; height: 100vh; overflow: hidden;
+}
+h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .09em; color: var(--muted);
+     margin: 0 0 8px; font-weight: 600; }
+button { font: inherit; cursor: pointer; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, li:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+
+/* ---------- left: clip list ---------- */
+#sidebar { background: var(--panel); border-right: 1px solid var(--line);
+           display: flex; flex-direction: column; min-height: 0; }
+#sidebar header { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+#batchName { font-size: 12px; color: var(--ink-2); word-break: break-all; }
+#counts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.pill { font-size: 10.5px; padding: 2px 7px; border-radius: 10px; background: var(--panel-2);
+        color: var(--ink-2); white-space: nowrap; }
+.pill.pass { color: var(--pass); } .pill.suspect { color: var(--suspect); }
+.pill.fail { color: var(--fail); }
+#filters { padding: 8px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 6px; flex-wrap: wrap; }
+#filters button { background: var(--panel-2); border: 1px solid var(--line); color: var(--ink-2);
+                  border-radius: 4px; padding: 3px 8px; font-size: 11px; }
+#filters button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #08222a; }
+#clipList { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; min-height: 0; }
+#clipList li { padding: 7px 9px; border-radius: 5px; cursor: pointer; margin-bottom: 2px;
+               border-left: 3px solid transparent; }
+#clipList li:hover { background: var(--panel-2); }
+#clipList li[aria-selected="true"] { background: var(--panel-2); border-left-color: var(--accent); }
+#clipList li.v-pass { border-left-color: var(--pass); }
+#clipList li.v-suspect { border-left-color: var(--suspect); }
+#clipList li.v-fail { border-left-color: var(--fail); }
+#clipList li[aria-selected="true"] { border-left-color: var(--accent); }
+.clip-title { font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis;
+              white-space: nowrap; }
+.clip-meta { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between;
+             gap: 6px; margin-top: 2px; }
+.reviewed { color: var(--accent); }
+
+/* ---------- center: viewer ---------- */
+#stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#viewWrap { flex: 1; position: relative; min-height: 0; background:
+  radial-gradient(ellipse at 50% 40%, #18202b 0%, #0d1116 75%); }
+#view { width: 100%; height: 100%; display: block; cursor: grab; }
+#view:active { cursor: grabbing; }
+#hud { position: absolute; top: 10px; left: 12px; font-size: 11px; color: var(--muted);
+       pointer-events: none; }
+#hudPrompt { position: absolute; top: 10px; right: 12px; left: 220px; text-align: right;
+             font-size: 12px; color: var(--ink-2); pointer-events: none; }
+#transport { display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+             border-top: 1px solid var(--line); background: var(--panel); }
+#transport button { background: var(--panel-2); border: 1px solid var(--line); color: var(--ink);
+                    border-radius: 4px; padding: 4px 10px; }
+#scrub { flex: 1; accent-color: var(--accent); }
+#frameLabel { font-size: 11px; color: var(--muted); min-width: 96px; text-align: right; }
+#timeline { background: var(--panel); padding: 0 14px 10px; border-top: 1px solid var(--line); }
+#timeline canvas { width: 100%; height: 96px; display: block; }
+.legend { display: flex; gap: 14px; font-size: 10.5px; color: var(--muted); padding-top: 4px; }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px;
+          vertical-align: -1px; }
+
+/* ---------- right: detail + review ---------- */
+#detail { background: var(--panel); border-left: 1px solid var(--line);
+          display: flex; flex-direction: column; min-height: 0; }
+#detailScroll { overflow-y: auto; padding: 12px 14px; flex: 1; min-height: 0; }
+.prompt { background: var(--panel-2); border-radius: 5px; padding: 10px 12px; font-size: 13px;
+          line-height: 1.45; margin-bottom: 12px; }
+.verdictLine { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.badge { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 4px;
+         text-transform: uppercase; letter-spacing: .05em; }
+.badge.pass { background: rgba(78,201,122,.16); color: var(--pass); }
+.badge.suspect { background: rgba(224,179,65,.16); color: var(--suspect); }
+.badge.fail { background: rgba(239,111,92,.16); color: var(--fail); }
+.badge.unvalidated { background: var(--panel-2); color: var(--muted); }
+.phase { border: 1px solid var(--line); border-radius: 5px; margin-bottom: 8px; overflow: hidden; }
+.phase > header { padding: 7px 10px; background: var(--panel-2); display: flex;
+                  justify-content: space-between; gap: 8px; align-items: baseline; }
+.phase h3 { margin: 0; font-size: 12px; font-weight: 600; }
+.phase .frames { font-size: 10.5px; color: var(--muted); }
+.phase .attrs { font-size: 10.5px; color: var(--muted); padding: 5px 10px 0; }
+.findings { list-style: none; margin: 0; padding: 6px 10px 8px; }
+.findings li { font-size: 11.5px; padding: 2px 0 2px 15px; position: relative; color: var(--ink-2); }
+.findings li::before { position: absolute; left: 0; top: 2px; font-size: 10px; }
+.findings li.ok::before { content: "✓"; color: var(--pass); }
+.findings li.bad::before { content: "✗"; color: var(--fail); }
+.findings li.warn::before { content: "!"; color: var(--suspect); }
+.findings li.bad { color: var(--ink); }
+
+#reviewForm { border-top: 1px solid var(--line); padding: 12px 14px; background: var(--panel-2); }
+.verdicts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+.verdicts button { padding: 8px 4px; border-radius: 5px; border: 1px solid var(--line);
+                   background: var(--panel); color: var(--ink-2); font-size: 12px; }
+.verdicts button .k { display: block; font-size: 9.5px; color: var(--muted); margin-top: 2px; }
+.verdicts button[aria-pressed="true"] { color: #08222a; font-weight: 600; }
+.verdicts button[data-v="clean"][aria-pressed="true"] { background: var(--pass); border-color: var(--pass); }
+.verdicts button[data-v="poor"][aria-pressed="true"] { background: var(--suspect); border-color: var(--suspect); }
+.verdicts button[data-v="unusable"][aria-pressed="true"] { background: var(--fail); border-color: var(--fail); }
+.verdicts button[aria-pressed="true"] .k { color: rgba(0,0,0,.55); }
+#tagList { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+#tagList button { font-size: 10.5px; padding: 3px 8px; border-radius: 10px;
+                  border: 1px solid var(--line); background: var(--panel); color: var(--ink-2); }
+#tagList button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent);
+                                       color: #08222a; }
+#comment { width: 100%; min-height: 62px; resize: vertical; background: var(--panel);
+           border: 1px solid var(--line); border-radius: 5px; color: var(--ink);
+           padding: 7px 9px; font: inherit; }
+.formRow { display: flex; gap: 8px; margin-top: 9px; align-items: center; }
+#reviewer { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 5px;
+            color: var(--ink); padding: 6px 9px; font: inherit; font-size: 12px; }
+#save { background: var(--accent); border: none; color: #08222a; font-weight: 600;
+        border-radius: 5px; padding: 7px 16px; }
+#saveHint { font-size: 10.5px; color: var(--muted); margin-top: 7px; }
+#toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+         background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px;
+         padding: 8px 16px; font-size: 12px; opacity: 0; transition: opacity .18s;
+         pointer-events: none; z-index: 20; }
+#toast.show { opacity: 1; }
+.empty { color: var(--muted); font-size: 12px; padding: 20px 14px; text-align: center; }
+</style>
+</head>
+<body>
+
+<aside id="sidebar">
+  <header>
+    <h2>Batch</h2>
+    <div id="batchName">loading…</div>
+    <div id="counts"></div>
+  </header>
+  <div id="filters">
+    <button data-filter="all" aria-pressed="true">All</button>
+    <button data-filter="unreviewed" aria-pressed="false">Unreviewed</button>
+    <button data-filter="fail" aria-pressed="false">Failed</button>
+    <button data-filter="suspect" aria-pressed="false">Suspect</button>
+    <button data-filter="disagree" aria-pressed="false">Disagreements</button>
+  </div>
+  <ul id="clipList" tabindex="-1"></ul>
+</aside>
+
+<main id="stage">
+  <div id="viewWrap">
+    <canvas id="view"></canvas>
+    <div id="hud">drag to orbit · scroll to zoom · <span class="mono">r</span> resets</div>
+    <div id="hudPrompt"></div>
+  </div>
+  <div id="transport">
+    <button id="playBtn" title="Space">▶ Play</button>
+    <input id="scrub" type="range" min="0" max="0" value="0" step="1" aria-label="Frame">
+    <span id="frameLabel" class="mono">–</span>
+  </div>
+  <div id="timeline">
+    <canvas id="track"></canvas>
+    <div class="legend">
+      <span><i class="swatch" style="background:var(--accent)"></i>root height</span>
+      <span><i class="swatch" style="background:var(--fail)"></i>airborne</span>
+      <span><i class="swatch" style="background:var(--left)"></i>left contact</span>
+      <span><i class="swatch" style="background:var(--right)"></i>right contact</span>
+    </div>
+  </div>
+</main>
+
+<aside id="detail">
+  <div id="detailScroll">
+    <div class="empty">Select a clip to begin.</div>
+  </div>
+  <form id="reviewForm" hidden>
+    <h2>Your verdict</h2>
+    <div class="verdicts">
+      <button type="button" data-v="clean" aria-pressed="false">Clean<span class="k">1</span></button>
+      <button type="button" data-v="poor" aria-pressed="false">Poor<span class="k">2</span></button>
+      <button type="button" data-v="unusable" aria-pressed="false">Unusable<span class="k">3</span></button>
+    </div>
+    <h2>Why</h2>
+    <div id="tagList"></div>
+    <textarea id="comment" placeholder="What went wrong, and what should the prompt say instead?"></textarea>
+    <div class="formRow">
+      <input id="reviewer" placeholder="your name" autocomplete="name">
+      <button type="submit" id="save">Save &amp; next</button>
+    </div>
+    <div id="saveHint">Ctrl+Enter saves from anywhere · j/k moves between clips</div>
+  </form>
+</aside>
+
+<div id="toast" role="status"></div>
+
+<script>
+"use strict";
+
+const state = {
+  clips: [], tags: [], filter: "all",
+  clip: null, data: null,
+  frame: 0, playing: false, lastTick: 0,
+  verdict: null, selectedTags: new Set(),
+  cam: { az: 0.6, el: 0.22, dist: 4.6, target: [0, 0.9, 0] },
+};
+
+const $ = (id) => document.getElementById(id);
+const view = $("view"), track = $("track");
+const vctx = view.getContext("2d"), tctx = track.getContext("2d");
+
+/* ---------------------------------------------------------------- data ---- */
+
+async function loadIndex() {
+  const res = await fetch("/api/index");
+  const data = await res.json();
+  state.clips = data.clips;
+  state.tags = data.tags;
+  $("batchName").textContent = data.batch;
+  renderCounts(data.counts, data.stats);
+  renderTags();
+  renderList();
+  if (state.clips.length) selectClip(firstVisible() || state.clips[0].clip_id);
+}
+
+async function loadClip(clipId) {
+  const res = await fetch("/api/clip/" + encodeURIComponent(clipId));
+  if (!res.ok) { toast("Could not load " + clipId); return null; }
+  return res.json();
+}
+
+/* ------------------------------------------------------------ rendering --- */
+
+function fitCanvas(canvas, ctx) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(rect.width * dpr));
+  canvas.height = Math.max(1, Math.round(rect.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { w: rect.width, h: rect.height };
+}
+
+/* Project a world point to screen.
+   The world is right-handed and Y-up (Kimodo/SOMA). The camera sits at +Z
+   looking toward -Z, so depth is `dist - z`: getting this sign wrong mirrors the
+   image and silently swaps the left and right limbs -- exactly the error the
+   left/right colouring is here to expose. */
+function project(p, cam, w, h) {
+  const x = p[0] - cam.target[0], y = p[1] - cam.target[1], z = p[2] - cam.target[2];
+  const ca = Math.cos(cam.az), sa = Math.sin(cam.az);
+  const x1 = ca * x - sa * z, z1 = sa * x + ca * z;
+  const ce = Math.cos(cam.el), se = Math.sin(cam.el);
+  const y1 = ce * y - se * z1, z2 = se * y + ce * z1;
+  const zc = cam.dist - z2;
+  if (zc < 0.05) return null;   // behind the camera
+  const f = h * 0.85;
+  return [w / 2 + f * x1 / zc, h / 2 - f * y1 / zc, zc];
+}
+
+function drawScene() {
+  const { w, h } = fitCanvas(view, vctx);
+  vctx.clearRect(0, 0, w, h);
+  const d = state.data;
+  if (!d) return;
+
+  const frame = Math.min(state.frame, d.num_frames - 1);
+  const pts = d.positions[frame];
+  const cam = state.cam;
+
+  /* Floor grid, so translation is distinguishable from camera drift. */
+  const root = pts[d.root];
+  const cx = Math.round(root[0] * 2) / 2, cz = Math.round(root[2] * 2) / 2;
+  vctx.lineWidth = 1;
+  for (let i = -6; i <= 6; i++) {
+    for (const axis of [0, 1]) {
+      const a = axis === 0 ? [cx + i * 0.5, 0, cz - 3] : [cx - 3, 0, cz + i * 0.5];
+      const b = axis === 0 ? [cx + i * 0.5, 0, cz + 3] : [cx + 3, 0, cz + i * 0.5];
+      const pa = project(a, cam, w, h), pb = project(b, cam, w, h);
+      if (!pa || !pb) continue;
+      vctx.strokeStyle = i === 0 ? "rgba(120,145,170,.30)" : "rgba(120,145,170,.11)";
+      vctx.beginPath(); vctx.moveTo(pa[0], pa[1]); vctx.lineTo(pb[0], pb[1]); vctx.stroke();
+    }
+  }
+
+  /* Root trajectory up to the current frame. */
+  vctx.strokeStyle = "rgba(94,200,216,.5)"; vctx.lineWidth = 1.5;
+  vctx.beginPath();
+  let started = false;
+  for (let f = 0; f <= frame; f++) {
+    const p = project([d.positions[f][d.root][0], 0.01, d.positions[f][d.root][2]], cam, w, h);
+    if (!p) continue;
+    started ? vctx.lineTo(p[0], p[1]) : vctx.moveTo(p[0], p[1]);
+    started = true;
+  }
+  vctx.stroke();
+
+  const screen = pts.map((p) => project(p, cam, w, h));
+  const colour = { l: getVar("--left"), r: getVar("--right"), c: "#c8d4e0" };
+
+  /* Bones back-to-front so the far leg does not draw over the near one. */
+  const bones = d.bones
+    .map(([a, b]) => ({ a, b, depth: ((screen[a]?.[2] ?? 99) + (screen[b]?.[2] ?? 99)) / 2 }))
+    .sort((p, q) => q.depth - p.depth);
+  for (const bone of bones) {
+    const pa = screen[bone.a], pb = screen[bone.b];
+    if (!pa || !pb) continue;
+    const side = d.sides[bone.b];
+    vctx.strokeStyle = colour[side] || colour.c;
+    vctx.globalAlpha = 0.85;
+    vctx.lineWidth = Math.max(1.5, 5 / bone.depth);
+    vctx.lineCap = "round";
+    vctx.beginPath(); vctx.moveTo(pa[0], pa[1]); vctx.lineTo(pb[0], pb[1]); vctx.stroke();
+  }
+  vctx.globalAlpha = 1;
+
+  const order = screen.map((p, i) => ({ i, z: p ? p[2] : 99 })).sort((a, b) => b.z - a.z);
+  for (const { i } of order) {
+    const p = screen[i];
+    if (!p) continue;
+    vctx.fillStyle = colour[d.sides[i]] || colour.c;
+    vctx.beginPath();
+    vctx.arc(p[0], p[1], Math.max(1.6, 7 / p[2]), 0, Math.PI * 2);
+    vctx.fill();
+  }
+
+  /* Contact markers: a filled ring under a foot that the model says is planted. */
+  const s = d.series;
+  if (s && s.airborne[frame] > 0.5) {
+    vctx.fillStyle = getVar("--fail");
+    vctx.font = "600 12px system-ui";
+    vctx.fillText("AIRBORNE", 12, h - 14);
+  }
+}
+
+function getVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+/* Timeline: phase bands, root height, contacts, airborne. A missing jump is
+   visible here as a flat root-height line with no airborne band. */
+function drawTrack() {
+  const { w, h } = fitCanvas(track, tctx);
+  tctx.clearRect(0, 0, w, h);
+  const d = state.data;
+  if (!d) return;
+  const n = d.num_frames, s = d.series;
+  const x = (f) => (f / Math.max(1, n - 1)) * w;
+
+  const bandTop = 0, bandH = 16;
+  const phases = d.report?.phases || [];
+  const phaseColours = ["rgba(94,200,216,.18)", "rgba(224,179,65,.18)", "rgba(120,200,140,.18)",
+                        "rgba(200,140,220,.18)"];
+  phases.forEach((p, i) => {
+    tctx.fillStyle = phaseColours[i % phaseColours.length];
+    tctx.fillRect(x(p.start_frame), bandTop, x(p.end_frame) - x(p.start_frame), bandH);
+    tctx.fillStyle = p.findings.some((f) => !f.ok) ? getVar("--fail") : getVar("--ink-2");
+    tctx.font = "600 10px system-ui";
+    tctx.fillText(p.action, x(p.start_frame) + 5, bandTop + 11);
+    if (i > 0) {
+      tctx.strokeStyle = "rgba(200,215,230,.35)";
+      tctx.beginPath(); tctx.moveTo(x(p.start_frame), 0); tctx.lineTo(x(p.start_frame), h); tctx.stroke();
+    }
+  });
+
+  const plotTop = bandH + 6, plotH = h - plotTop - 20;
+
+  tctx.fillStyle = "rgba(239,111,92,.22)";
+  for (let f = 0; f < n; f++) {
+    if (s.airborne[f] > 0.5) tctx.fillRect(x(f), plotTop, Math.max(1, w / n) + 0.5, plotH);
+  }
+
+  const contactRow = (values, colour, y) => {
+    tctx.fillStyle = colour;
+    for (let f = 0; f < n; f++) {
+      if (values[f] > 0.5) tctx.fillRect(x(f), y, Math.max(1, w / n) + 0.5, 4);
+    }
+  };
+  contactRow(s.contact_left, getVar("--left"), h - 18);
+  contactRow(s.contact_right, getVar("--right"), h - 12);
+
+  /* Root height, normalised by leg length: 1.0 standing, ~0.3 deep squat. */
+  const lo = 0, hi = 1.6;
+  tctx.strokeStyle = getVar("--accent"); tctx.lineWidth = 1.6;
+  tctx.beginPath();
+  for (let f = 0; f < n; f++) {
+    const v = Math.max(lo, Math.min(hi, s.root_height_ratio[f]));
+    const y = plotTop + plotH - ((v - lo) / (hi - lo)) * plotH;
+    f === 0 ? tctx.moveTo(x(f), y) : tctx.lineTo(x(f), y);
+  }
+  tctx.stroke();
+
+  tctx.strokeStyle = "rgba(160,180,200,.25)"; tctx.lineWidth = 1;
+  tctx.setLineDash([3, 3]);
+  const yOne = plotTop + plotH - ((1.0 - lo) / (hi - lo)) * plotH;
+  tctx.beginPath(); tctx.moveTo(0, yOne); tctx.lineTo(w, yOne); tctx.stroke();
+  tctx.setLineDash([]);
+
+  tctx.strokeStyle = "#fff"; tctx.lineWidth = 1.2;
+  tctx.beginPath(); tctx.moveTo(x(state.frame), 0); tctx.lineTo(x(state.frame), h); tctx.stroke();
+}
+
+/* ------------------------------------------------------------- playback --- */
+
+function tick(now) {
+  if (state.playing && state.data) {
+    if (!state.lastTick) state.lastTick = now;
+    const advance = ((now - state.lastTick) / 1000) * state.data.fps;
+    if (advance >= 1) {
+      state.frame = Math.round(state.frame + advance) % state.data.num_frames;
+      state.lastTick = now;
+      syncFrame();
+    }
+  }
+  drawScene(); drawTrack();
+  requestAnimationFrame(tick);
+}
+
+function syncFrame() {
+  const d = state.data;
+  if (!d) return;
+  $("scrub").value = String(state.frame);
+  const phase = (d.report?.phases || []).find(
+    (p) => state.frame >= p.start_frame && state.frame < p.end_frame);
+  $("frameLabel").textContent =
+    `${state.frame + 1}/${d.num_frames}  ${(state.frame / d.fps).toFixed(2)}s` +
+    (phase ? `  ${phase.action}` : "");
+}
+
+function setPlaying(on) {
+  state.playing = on;
+  state.lastTick = 0;
+  $("playBtn").textContent = on ? "❚❚ Pause" : "▶ Play";
+}
+
+/* ----------------------------------------------------------------- list --- */
+
+function matchesFilter(clip) {
+  switch (state.filter) {
+    case "unreviewed": return !clip.review;
+    case "fail": return clip.verdict === "fail";
+    case "suspect": return clip.verdict === "suspect";
+    case "disagree": return clip.review && clip.review.agrees_with_validator === false;
+    default: return true;
+  }
+}
+
+function visibleClips() { return state.clips.filter(matchesFilter); }
+function firstVisible() { return visibleClips()[0]?.clip_id; }
+
+function renderCounts(counts, stats) {
+  const el = $("counts");
+  el.innerHTML = "";
+  for (const [key, value] of Object.entries(counts || {})) {
+    el.insertAdjacentHTML("beforeend", `<span class="pill ${key}">${key} ${value}</span>`);
+  }
+  if (stats) {
+    el.insertAdjacentHTML("beforeend", `<span class="pill">reviewed ${stats.reviewed}</span>`);
+    if (stats.validator_disagree) {
+      el.insertAdjacentHTML("beforeend",
+        `<span class="pill suspect">disagree ${stats.validator_disagree}</span>`);
+    }
+  }
+}
+
+function renderList() {
+  const list = $("clipList");
+  list.innerHTML = "";
+  const clips = visibleClips();
+  if (!clips.length) {
+    list.innerHTML = '<li class="empty" style="cursor:default">Nothing matches this filter.</li>';
+    return;
+  }
+  for (const clip of clips) {
+    const li = document.createElement("li");
+    li.className = "v-" + clip.verdict;
+    li.setAttribute("aria-selected", String(clip.clip_id === state.clip));
+    li.dataset.id = clip.clip_id;
+    const mark = clip.review ? `<span class="reviewed">${clip.review.verdict}</span>` : "";
+    li.innerHTML =
+      `<div class="clip-title">${escapeHtml(clip.actions.join(" → "))}</div>` +
+      `<div class="clip-meta"><span>${clip.verdict}${clip.seed !== null ?
+        " · seed " + clip.seed : ""}</span>${mark}</div>`;
+    li.onclick = () => selectClip(clip.clip_id);
+    list.appendChild(li);
+  }
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/* --------------------------------------------------------------- detail --- */
+
+async function selectClip(clipId) {
+  state.clip = clipId;
+  renderList();
+  const data = await loadClip(clipId);
+  if (!data) return;
+  state.data = data;
+  state.frame = 0;
+  frameCamera(data);
+  $("scrub").max = String(data.num_frames - 1);
+  $("hudPrompt").textContent = data.prompt;
+  syncFrame();
+  renderDetail(data);
+  loadExistingReview(clipId);
+}
+
+function frameCamera(data) {
+  let minY = Infinity, maxY = -Infinity;
+  const root = data.positions[0][data.root];
+  for (const frame of data.positions) {
+    for (const p of frame) { minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); }
+  }
+  state.cam.target = [root[0], (minY + maxY) / 2, root[2]];
+  state.cam.dist = Math.max(3.2, (maxY - minY) * 2.6);
+}
+
+function renderDetail(data) {
+  const clip = state.clips.find((c) => c.clip_id === data.clip_id);
+  const report = data.report;
+  const parts = [];
+  parts.push(`<div class="prompt">${escapeHtml(data.prompt)}</div>`);
+  parts.push(`<div class="verdictLine"><span class="badge ${clip.verdict}">${clip.verdict}</span>` +
+             `<span style="color:var(--muted);font-size:11.5px">${escapeHtml(report?.summary || "")}</span></div>`);
+
+  for (const phase of report?.phases || []) {
+    const attrs = Object.entries(phase.attributes)
+      .map(([k, v]) => `${k}=${v}`).join(" · ");
+    const items = phase.findings.map((f) => {
+      const cls = f.ok ? "ok" : (f.severity === "warning" ? "warn" : "bad");
+      return `<li class="${cls}">${escapeHtml((f.message || "").replace(/^\[[^\]]+\]\s*/, ""))}</li>`;
+    }).join("");
+    parts.push(
+      `<div class="phase"><header><h3>${escapeHtml(phase.action)}</h3>` +
+      `<span class="frames mono">${phase.start_frame}–${phase.end_frame}</span></header>` +
+      (attrs ? `<div class="attrs">${escapeHtml(attrs)}</div>` : "") +
+      `<ul class="findings">${items}</ul></div>`);
+  }
+
+  const quality = report?.quality || [];
+  if (quality.length) {
+    const items = quality.map((f) => {
+      const cls = f.ok ? "ok" : (f.severity === "warning" ? "warn" : "bad");
+      return `<li class="${cls}">${escapeHtml(f.message || "")}</li>`;
+    }).join("");
+    parts.push(`<div class="phase"><header><h3>Physical quality</h3></header>` +
+               `<ul class="findings">${items}</ul></div>`);
+  }
+  for (const note of report?.notes || []) {
+    parts.push(`<div class="attrs" style="color:var(--suspect)">${escapeHtml(note)}</div>`);
+  }
+  $("detailScroll").innerHTML = parts.join("");
+  $("reviewForm").hidden = false;
+}
+
+/* --------------------------------------------------------------- review --- */
+
+function renderTags() {
+  const el = $("tagList");
+  el.innerHTML = "";
+  for (const tag of state.tags) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = tag.key.replace(/_/g, " ");
+    btn.dataset.key = tag.key;
+    btn.title = tag.help;
+    btn.setAttribute("aria-pressed", "false");
+    btn.onclick = () => {
+      const on = btn.getAttribute("aria-pressed") === "true";
+      btn.setAttribute("aria-pressed", String(!on));
+      on ? state.selectedTags.delete(tag.key) : state.selectedTags.add(tag.key);
+    };
+    el.appendChild(btn);
+  }
+}
+
+function setVerdict(value) {
+  state.verdict = value;
+  document.querySelectorAll(".verdicts button").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.v === value)));
+}
+
+function loadExistingReview(clipId) {
+  const clip = state.clips.find((c) => c.clip_id === clipId);
+  const review = clip?.review;
+  state.selectedTags = new Set(review?.tags || []);
+  setVerdict(review?.verdict || null);
+  $("comment").value = review?.comment || "";
+  document.querySelectorAll("#tagList button").forEach((b) =>
+    b.setAttribute("aria-pressed", String(state.selectedTags.has(b.dataset.key))));
+}
+
+async function saveReview(advance = true) {
+  if (!state.clip) return;
+  if (!state.verdict) { toast("Pick a verdict first (1 / 2 / 3)"); return; }
+  const clip = state.clips.find((c) => c.clip_id === state.clip);
+  const body = {
+    clip_id: state.clip,
+    verdict: state.verdict,
+    tags: [...state.selectedTags],
+    comment: $("comment").value.trim(),
+    reviewer: $("reviewer").value.trim(),
+    validator_verdict: clip?.verdict,
+    spec_id: clip?.spec_id,
+  };
+  const res = await fetch("/api/review", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const result = await res.json();
+  if (!res.ok) { toast(result.error || "Save failed"); return; }
+
+  clip.review = { ...body, agrees_with_validator:
+    body.verdict === "skip" ? null : (clip.verdict === "pass") === (body.verdict === "clean") };
+  localStorage.setItem("synthmotion.reviewer", $("reviewer").value.trim());
+  toast(`Saved ${state.verdict}`);
+  renderCounts(null, result.stats);
+  renderList();
+  if (advance) nextClip();
+}
+
+function nextClip(step = 1) {
+  const clips = visibleClips();
+  if (!clips.length) return;
+  const at = clips.findIndex((c) => c.clip_id === state.clip);
+  const next = clips[Math.min(clips.length - 1, Math.max(0, at + step))];
+  if (next && next.clip_id !== state.clip) selectClip(next.clip_id);
+}
+
+let toastTimer = null;
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 1600);
+}
+
+/* ----------------------------------------------------------------- wire --- */
+
+$("playBtn").onclick = () => setPlaying(!state.playing);
+$("scrub").oninput = (e) => { setPlaying(false); state.frame = +e.target.value; syncFrame(); };
+
+document.querySelectorAll("#filters button").forEach((btn) => {
+  btn.onclick = () => {
+    state.filter = btn.dataset.filter;
+    document.querySelectorAll("#filters button").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b === btn)));
+    renderList();
+  };
+});
+document.querySelectorAll(".verdicts button").forEach((btn) => {
+  btn.onclick = () => setVerdict(btn.dataset.v);
+});
+$("reviewForm").onsubmit = (e) => { e.preventDefault(); saveReview(true); };
+
+let drag = null;
+view.onpointerdown = (e) => { drag = { x: e.clientX, y: e.clientY }; view.setPointerCapture(e.pointerId); };
+view.onpointermove = (e) => {
+  if (!drag) return;
+  state.cam.az += (e.clientX - drag.x) * 0.008;
+  state.cam.el = Math.max(-1.3, Math.min(1.3, state.cam.el + (e.clientY - drag.y) * 0.006));
+  drag = { x: e.clientX, y: e.clientY };
+};
+view.onpointerup = view.onpointercancel = () => { drag = null; };
+view.onwheel = (e) => {
+  e.preventDefault();
+  state.cam.dist = Math.max(1.2, Math.min(24, state.cam.dist * (1 + Math.sign(e.deltaY) * 0.11)));
+};
+track.onclick = (e) => {
+  if (!state.data) return;
+  const rect = track.getBoundingClientRect();
+  setPlaying(false);
+  state.frame = Math.round(((e.clientX - rect.left) / rect.width) * (state.data.num_frames - 1));
+  state.frame = Math.max(0, Math.min(state.data.num_frames - 1, state.frame));
+  syncFrame();
+};
+
+document.addEventListener("keydown", (e) => {
+  const typing = ["INPUT", "TEXTAREA"].includes(e.target.tagName);
+  if (typing && !(e.key === "Enter" && (e.ctrlKey || e.metaKey))) return;
+  const d = state.data;
+  switch (e.key) {
+    case " ": e.preventDefault(); setPlaying(!state.playing); break;
+    case "ArrowLeft": if (d) { setPlaying(false);
+      state.frame = Math.max(0, state.frame - (e.shiftKey ? 10 : 1)); syncFrame(); } break;
+    case "ArrowRight": if (d) { setPlaying(false);
+      state.frame = Math.min(d.num_frames - 1, state.frame + (e.shiftKey ? 10 : 1)); syncFrame(); } break;
+    case "j": case "ArrowDown": e.preventDefault(); nextClip(1); break;
+    case "k": case "ArrowUp": e.preventDefault(); nextClip(-1); break;
+    case "1": setVerdict("clean"); break;
+    case "2": setVerdict("poor"); break;
+    case "3": setVerdict("unusable"); break;
+    case "r": state.cam.az = 0.6; state.cam.el = 0.22; if (d) frameCamera(d); break;
+    case "Enter": if (e.ctrlKey || e.metaKey) { e.preventDefault(); saveReview(true); } break;
+  }
+});
+
+$("reviewer").value = localStorage.getItem("synthmotion.reviewer") || "";
+window.addEventListener("resize", () => { drawScene(); drawTrack(); });
+requestAnimationFrame(tick);
+loadIndex().catch((err) => {
+  $("batchName").textContent = "Failed to load batch: " + err;
+});
+</script>
+</body>
+</html>

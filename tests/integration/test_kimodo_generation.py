@@ -300,3 +300,89 @@ def test_walking_prompt_moves_the_root(real_generator: object) -> None:
     ground_axes = [i for i in range(3) if i != "xyz".index(motion.up_axis)]
     travelled = np.linalg.norm(motion.root_positions[-1, ground_axes] - motion.root_positions[0, ground_axes])
     assert travelled > 0.5, f"walking 4 s moved the root only {travelled:.2f} m"
+
+
+# ---------------------------------------------------------------------------
+# Semantic specs, multi-segment generation and validation, end to end
+# ---------------------------------------------------------------------------
+
+
+def test_multi_segment_generation_records_phase_windows(stub_generator: object) -> None:
+    """The validator can only check a phase if the generator says where it landed."""
+    from synthmotion.semantics import DEFAULT_CATALOG, MotionPhase, SemanticMotionSpec
+
+    spec = SemanticMotionSpec(
+        phases=(
+            MotionPhase("squat", duration_seconds=1.5),
+            MotionPhase("jump_vertical", duration_seconds=1.5),
+        )
+    )
+    request = spec.to_request(DEFAULT_CATALOG, seed=11)
+    motion = stub_generator.generate(request)  # type: ignore[attr-defined]
+
+    assert motion.num_frames == 90
+    segments = motion.metadata.extra["segments"]
+    assert [s["prompt"] for s in segments] == [s.prompt for s in request.segments]
+    assert (segments[0]["start_frame"], segments[0]["end_frame"]) == (0, 45)
+    assert (segments[1]["start_frame"], segments[1]["end_frame"]) == (45, 90)
+
+
+def test_validator_runs_over_a_real_clip(stub_generator: object) -> None:
+    """Plumbing check: signals compute and every phase is reported.
+
+    The stub text encoder means the motion is arbitrary, so this asserts the
+    validator *ran* over the real 77-joint skeleton, not that the clip is good.
+    """
+    from synthmotion.semantics import DEFAULT_CATALOG, MotionPhase, SemanticMotionSpec
+    from synthmotion.validation import MotionValidator
+
+    spec = SemanticMotionSpec(
+        phases=(
+            MotionPhase("idle_stand", duration_seconds=1.0),
+            MotionPhase("squat", {"depth": "deep"}, duration_seconds=1.5),
+        )
+    )
+    motion = stub_generator.generate(spec.to_request(DEFAULT_CATALOG, seed=3))  # type: ignore[attr-defined]
+    report = MotionValidator(DEFAULT_CATALOG).validate(motion, spec)
+
+    assert [p.action for p in report.phases] == ["idle_stand", "squat"]
+    assert report.phases[0].end_frame == report.phases[1].start_frame == 30
+    assert not report.notes, f"unexpected validation notes: {report.notes}"
+    # Scale signals must be physically sane on the real skeleton.
+    assert 1.2 < report.clip_signals["stature_m"] < 2.1
+    assert 0.6 < report.clip_signals["leg_length_m"] < 1.4
+    for phase in report.phases:
+        assert phase.findings, f"{phase.action} produced no findings"
+        assert all(f.measured is not None for f in phase.findings), (
+            f"{phase.action}: some expectations reference signals that are never computed: "
+            f"{[f.signal for f in phase.findings if f.measured is None]}"
+        )
+
+
+def test_every_catalog_expectation_names_a_real_signal(stub_generator: object) -> None:
+    """A typo in a signal name would make an expectation silently unmeasurable.
+
+    Computed once against a real clip, which is the only place the full signal
+    set exists.
+    """
+    from synthmotion.semantics import DEFAULT_CATALOG
+    from synthmotion.semantics.corpus import attribute_combinations
+    from synthmotion.validation.signals import compute_signals
+    from synthmotion.validation.validator import QUALITY_CHECKS
+
+    motion = stub_generator.generate(  # type: ignore[attr-defined]
+        MotionGenerationRequest(prompt=SMOKE_PROMPTS[0], duration_seconds=3.0, seed=1)
+    )
+    available = set(compute_signals(motion))
+
+    missing: dict[str, set[str]] = {}
+    for action in DEFAULT_CATALOG:
+        for attributes in attribute_combinations(action):
+            for expectation in action.expectations_for(attributes):
+                if expectation.signal not in available:
+                    missing.setdefault(action.key, set()).add(expectation.signal)
+    for check in QUALITY_CHECKS:
+        if check.signal not in available:
+            missing.setdefault("<quality>", set()).add(check.signal)
+
+    assert not missing, f"expectations reference unknown signals: {missing}"

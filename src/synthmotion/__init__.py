@@ -22,12 +22,16 @@ from .motion import (
     MotionGenerationRequest,
     MotionGenerator,
     MotionSequence,
+    PromptSegment,
     SkeletonDefinition,
 )
+from .semantics import DEFAULT_CATALOG, MotionPhase, SemanticMotionSpec
+from .validation import MotionValidator, ValidationReport, Verdict
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "DEFAULT_CATALOG",
     "CheckpointUnavailableError",
     "ConfigurationError",
     "GenerationMetadata",
@@ -35,12 +39,18 @@ __all__ = [
     "KimodoNotInstalledError",
     "MotionGenerationRequest",
     "MotionGenerator",
+    "MotionPhase",
     "MotionSequence",
+    "MotionValidator",
     "PreflightError",
+    "PromptSegment",
+    "SemanticMotionSpec",
     "SkeletonDefinition",
     "SynthMotionError",
     "TextEncoderAccessError",
     "ValidationError",
+    "ValidationReport",
+    "Verdict",
     "VisualizationUnavailableError",
     "__version__",
 ]

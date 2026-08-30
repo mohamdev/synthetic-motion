@@ -35,10 +35,24 @@ src/synthmotion/
 ├── errors.py                exception hierarchy
 ├── pins.py                  reads kimodo.pin
 ├── preflight.py             environment checks
+├── batch.py                 generate + validate + index a corpus of clips
 ├── motion/                  ── the contract ──
-│   ├── types.py             MotionSequence, MotionGenerationRequest, GenerationMetadata
-│   ├── skeleton.py          SkeletonDefinition
+│   ├── types.py             MotionSequence, MotionGenerationRequest, PromptSegment
+│   ├── skeleton.py          SkeletonDefinition (+ hierarchy queries)
 │   └── generator.py         MotionGenerator (ABC)
+├── semantics/               ── what we asked for ──
+│   ├── spec.py              SemanticMotionSpec, MotionPhase
+│   ├── taxonomy.py          ActionDefinition, AttributeAxis, Expectation, ActionCatalog
+│   ├── catalog.py           the 47-action catalog (data)
+│   └── corpus.py            combinatorial expansion into specs
+├── validation/              ── did we get it? ──
+│   ├── signals.py           Anatomy, SignalSeries, compute_signals
+│   ├── report.py            Finding, PhaseReport, ValidationReport, Verdict
+│   └── validator.py         MotionValidator
+├── review/                  ── ask a human ──
+│   ├── store.py             ReviewRecord, ReviewStore (append-only JSONL)
+│   ├── server.py            stdlib HTTP server + JSON API
+│   └── app.html             the browser review app (self-contained)
 ├── generators/              ── backends ──
 │   ├── kimodo.py            KimodoMotionGenerator  (the adapter)
 │   ├── kimodo_skeleton.py   Kimodo skeleton -> SkeletonDefinition
@@ -50,10 +64,14 @@ src/synthmotion/
 │   └── rerun_viewer.py      log_motion / show
 └── cli/
     ├── _common.py           shared args and error handling
-    ├── preflight.py         synthmotion-preflight
-    ├── generate.py          synthmotion-generate
-    └── demo.py              synthmotion-demo
+    ├── preflight.py  generate.py  demo.py
+    └── corpus.py     batch.py     review.py
 ```
+
+Import direction: `semantics/` knows nothing about `validation/` (only the
+signal *names* it references); `validation/` depends on `semantics/` for the
+expectations; `review/` depends on both plus `batch`. Nothing below `motion/`
+imports upward.
 
 Import direction is strictly downward: `motion/` imports nothing from
 `generators/`, `io/`, `visualization/` or `cli/`.
@@ -268,6 +286,55 @@ checkpoint, for deciding whether a suspicious result is ours or the model's. It
 runs `check_text_encoder_access()` first, because upstream loads the text
 encoder eagerly at startup and fails with ~100 lines of traceback when the gated
 repo is unavailable.
+
+## The semantic loop
+
+```
+   catalog (action + axes + expectations)
+        │
+        ├──▶ corpus ──▶ SemanticMotionSpec ──▶ PromptSegment per phase ──▶ Kimodo
+        │                      │                                             │
+        │                      │                            MotionSequence ◀─┘
+        │                      │                                   │
+        │                      └──── expectations ────▶ MotionValidator
+        │                                                          │
+        │                                              ValidationReport
+        │                                                          │
+        │                                                    review app
+        │                                                          │
+        └──────────── threshold / phrasing changes ◀────── ReviewRecord
+```
+
+**Phase windows.** `MotionGenerationRequest.segments` carries one prompt segment
+per phase; the generator records each segment's `start_frame`/`end_frame` in
+`metadata.extra["segments"]`. `MotionValidator` reads those bounds and measures
+each phase only over its own frames. Without a recorded layout it falls back to
+a proportional split and says so in `report.notes`.
+
+**Signals.** `validation/signals.py` produces named scalars. An `Expectation`
+in the catalog names a signal and a bound; `evaluate()` compares them. A signal
+that cannot be computed produces an *unmeasurable* finding rather than a pass —
+that is what keeps a missing measurement out of the "clean" pile.
+
+**Anatomy resolution** uses `SkeletonDefinition.chain_to_root` and
+`descendants`, so a knee is found positionally on the ankle→root chain and the
+chest as the deepest common ancestor of the wrists. Adding a skeleton means
+populating the semantic groups, not editing the signals.
+
+## Review app
+
+`synthmotion-review <batch>` starts `review/server.py` (stdlib
+`ThreadingHTTPServer`, loopback) which serves `review/app.html` plus:
+
+| route | purpose |
+| --- | --- |
+| `GET /api/index` | clip list with validator verdicts and existing reviews |
+| `GET /api/clip/<id>` | reduced joint positions, bones, per-frame series, report |
+| `POST /api/review` | append a `ReviewRecord` |
+
+The payload drops finger chains (`skeleton.body_joints()`, 77 → 29 joints) and
+rounds positions to millimetres: ~175 KB per clip. The app renders with canvas
+2D and hand-written perspective projection — no library, no CDN, no build step.
 
 ## Adding things
 
