@@ -192,9 +192,11 @@ class MotionValidator:
                 continue
             signals = compute_signals(motion, anatomy=anatomy, series=series, window=(start, end))
             resolved = self.catalog.resolve_phase(phase)
+            is_last = index == len(spec.phases) - 1
             findings = tuple(
                 evaluate(expectation, signals, phase_index=index, phase_action=phase.action)
                 for expectation in self.catalog.expectations_for(phase)
+                if is_last or not expectation.terminal_only
             )
             reports.append(
                 PhaseReport(

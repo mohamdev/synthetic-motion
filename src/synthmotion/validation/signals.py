@@ -416,6 +416,11 @@ def compute_signals(
         "root_height_ratio_gain": float(height[-1] - height[0]),
         "root_height_ratio_range": float(height.max() - height.min()),
         "apex_clearance_m": float(clearance.max()),
+        # Scale-invariant twin of the above, so "how high did the feet come up"
+        # can be bounded the same way for any skeleton. Measured: standing 0.00,
+        # walking 0.02-0.06, a plain vertical jump 0.13-0.30, a hard knee tuck
+        # 0.66-0.93 -- which is what human review called "too extreme".
+        "apex_clearance_ratio": float(clearance.max() / anatomy.leg_length_m),
         "contact_fraction": float(either.mean()),
         "airborne_fraction": float(airborne.mean()),
         "flight_time_s": float(_longest_run(airborne) / motion.fps),
@@ -426,6 +431,11 @@ def compute_signals(
         # a clip where the feet never reach y=0 would otherwise look grounded.
         "ground_offset_m": float(np.percentile(joints[:, foot_joints_all, up].min(axis=1), 5.0)),
         "torso_pitch_max_deg": float(series.torso_pitch_deg[sl].max()),
+        # A max alone cannot tell "stands up then bends" from "was bent all along":
+        # both reach the same peak. The start value and the range separate them.
+        "torso_pitch_start_deg": float(series.torso_pitch_deg[sl][0]),
+        "torso_pitch_end_deg": float(series.torso_pitch_deg[sl][-1]),
+        "torso_pitch_range_deg": float(series.torso_pitch_deg[sl].max() - series.torso_pitch_deg[sl].min()),
         "knee_flexion_min_deg": float(series.knee_flexion_deg[sl].min()),
         "hand_height_ratio_max": float(series.hand_height_ratio[sl].max()),
         "hand_height_ratio_min": float(series.hand_height_ratio[sl].min()),

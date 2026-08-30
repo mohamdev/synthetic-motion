@@ -50,6 +50,11 @@ class Expectation:
         severity: How to report a violation.
         describes: Short human phrase naming what is being checked, e.g.
             ``"squat depth"``. Used verbatim in findings and in the review UI.
+        terminal_only: Check this only when the phase is the last in its clip.
+            Some expectations are about how a phase *ends* rather than what it
+            contains, and those are wrong mid-clip: "squat, then jump" should
+            not require the squat to return to standing before the jump, or the
+            validator fails a clip for doing exactly what was asked.
     """
 
     signal: str
@@ -57,6 +62,7 @@ class Expectation:
     maximum: float | None = None
     severity: Severity = Severity.ERROR
     describes: str = ""
+    terminal_only: bool = False
 
     def __post_init__(self) -> None:
         if self.minimum is None and self.maximum is None:
@@ -121,6 +127,13 @@ class ActionDefinition:
         conditional: ``(axis, value)`` to extra expectations that apply only when
             that attribute is selected. This is how ``depth=deep`` tightens the
             squat-depth bound.
+        alt_templates: Alternative phrasings of the *same* request, for the
+            prompt search to try against ``template``. They take the same
+            placeholders and are validated identically, so they cannot quietly
+            ask for something easier. Use them for rewrites the generic rules in
+            :mod:`.paraphrase` cannot reach -- a different verb, a restructured
+            clause -- and promote a winner to ``template`` once it has held up
+            over enough seeds.
         typical_seconds: Sensible default phase length for this action.
     """
 
@@ -131,6 +144,7 @@ class ActionDefinition:
     axes: tuple[AttributeAxis, ...] = ()
     expectations: tuple[Expectation, ...] = ()
     conditional: Mapping[tuple[str, str], tuple[Expectation, ...]] = field(default_factory=dict)
+    alt_templates: tuple[str, ...] = ()
     typical_seconds: float = 3.0
 
     def __post_init__(self) -> None:
@@ -141,19 +155,23 @@ class ActionDefinition:
         # Every {placeholder} must name a declared axis, and every axis must be
         # used. Checked at construction so a catalog typo fails at import rather
         # than partway through a batch run.
-        placeholders = {field for _, field, _, _ in Formatter().parse(self.template) if field is not None}
-        unknown = placeholders - set(names)
-        if unknown:
-            raise ConfigurationError(
-                f"Action {self.key!r}: template references {sorted(unknown)}, which "
-                f"{'is' if len(unknown) == 1 else 'are'} not an axis. Declared axes: {names}."
-            )
-        unused = set(names) - placeholders
-        if unused:
-            raise ConfigurationError(
-                f"Action {self.key!r}: axes {sorted(unused)} are declared but never used "
-                "in the template, so they would vary the label without varying the prompt."
-            )
+        for label, template in (
+            ("template", self.template),
+            *((f"alt_templates[{i}]", t) for i, t in enumerate(self.alt_templates)),
+        ):
+            placeholders = {f for _, f, _, _ in Formatter().parse(template) if f is not None}
+            unknown = placeholders - set(names)
+            if unknown:
+                raise ConfigurationError(
+                    f"Action {self.key!r}: {label} references {sorted(unknown)}, which "
+                    f"{'is' if len(unknown) == 1 else 'are'} not an axis. Declared axes: {names}."
+                )
+            unused = set(names) - placeholders
+            if unused:
+                raise ConfigurationError(
+                    f"Action {self.key!r}: axes {sorted(unused)} are declared but never used "
+                    f"in {label}, so they would vary the label without varying the prompt."
+                )
         for axis, value in self.conditional:
             if axis not in names:
                 raise ConfigurationError(
@@ -196,10 +214,17 @@ class ActionDefinition:
 
     def render(self, attributes: Mapping[str, str]) -> str:
         """Render the prompt sentence for these attributes."""
+        return self._render_template(self.template, attributes)
+
+    def render_alt(self, index: int, attributes: Mapping[str, str]) -> str:
+        """Render ``alt_templates[index]`` for these attributes."""
+        return self._render_template(self.alt_templates[index], attributes)
+
+    def _render_template(self, template: str, attributes: Mapping[str, str]) -> str:
         resolved = self.resolve_attributes(attributes)
         phrases = {axis.name: axis.phrases[resolved[axis.name]] for axis in self.axes}
         try:
-            text = self.template.format(**phrases)
+            text = template.format(**phrases)
         except KeyError as exc:
             raise ConfigurationError(
                 f"Action {self.key!r}: template references {exc} which is not an axis."

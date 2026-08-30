@@ -23,10 +23,16 @@ TextEncoderMode = Literal["local", "api"]
 #: repo so there is one place to change the checkpoint.
 DEFAULT_MODEL_NAME = KIMODO_CHECKPOINT_REPO.split("/", 1)[1]
 
-#: Fast enough for interactive iteration on an RTX 4070, high enough to judge
-#: whether a prompt was followed. Raise to 100 (Kimodo's own CLI default) for
-#: final-quality clips.
-DEFAULT_DIFFUSION_STEPS = 30
+#: Kimodo's own CLI default, and not negotiable for dataset work.  Measured on
+#: "A person walks forward at a steady pace." at 4 s, seeds 0 and 1: at 30 steps
+#: half the samples collapsed into a 2.6 m/s glide with zero steps, 2.0 m/s foot
+#: skate and the feet 10 cm off the floor; at 100 steps every sample was a clean
+#: 7-8 step walk with 0.03 m/s skate.  Under-stepping DDIM does not degrade a
+#: motion gracefully -- it silently produces confident nonsense that still looks
+#: like a skeleton, which is precisely what the validator then has to catch.
+#: The cost is ~3x wall clock (roughly 4 s -> 12 s per 4 s clip on an RTX 4070),
+#: which is irrelevant next to the cost of reviewing a bad clip.
+DEFAULT_DIFFUSION_STEPS = 100
 
 #: The LLM2Vec text encoder is an 8B model: ~17 GB VRAM on GPU versus <3 GB for
 #: the whole pipeline when it runs on CPU. Default to CPU so a 12 GB card works

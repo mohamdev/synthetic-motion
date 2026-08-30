@@ -455,6 +455,101 @@ baselines from a real walk, deep squat and vertical jump — enough to reject
 bounds that separate nothing — but they are not fitted to a labelled corpus.
 The review disagreements are what should drive them.
 
+## 7c. Why the first batches were bad — three causes, measured (iteration 3)
+
+Human review of the 13-clip batch came back mostly `poor` or `unusable` on
+*basic* movements. Three hypotheses were on the table: bad prompting, a weak
+model, or a broken pipeline. All three were tested. **The evidence says: mostly
+our pipeline, partly prompting, and not the model.**
+
+### Cause 1 — `diffusion_steps` was 30. This was the big one.
+
+Our default was 30; Kimodo's own CLI default is 100. Under-stepping DDIM does
+not degrade a motion gracefully — it produces confident nonsense that still
+looks like a skeleton.
+
+Same prompt ("A person walks forward at a steady pace."), same 4 s, 30 steps:
+
+| seed | travel | steps | foot skate | ground offset | airborne |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 10.25 m | 0 | 2.02 m/s | +0.105 m | 72.5 % |
+| 1 | 6.65 m | 7 | 0.03 m/s | −0.007 m | 0 % |
+
+Seed 0 is a 2.6 m/s glide with straight legs, 10 cm off the floor. At 100 steps
+all four walk cells (two phrasings × two seeds) were clean 7–8 step walks with
+0.03 m/s skate. Under-stepping also *attenuates* actions, which is where the
+"march with no knee lift" and other `too_subtle` reviews came from: march knee
+lift 0.63 at 30 steps versus 0.84 at 100.
+
+Cost is under 2× wall clock (~4 s → ~5 s per 4 s clip on the 4070), because
+CPU text encoding dominates the fixed cost. There is no reason to run below 100
+for dataset work.
+
+### Cause 2 — phrasing, for *some* actions. Real, but narrower than it looks.
+
+Held at 100 steps, seeds 0 and 1:
+
+| prompt | flight time |
+| --- | --- |
+| "A person drops into a deep squat and immediately jumps up." | **0.00 s in 4/4** |
+| "a person squats down then jumps up into the air." | **0.43–0.50 s in 4/4** |
+| "a person jumps." | 0.30–0.50 s in 4/4 |
+
+The model jumps reliably when asked plainly. The catalog's own phrasing never
+jumped. `"and immediately"` is read as simultaneity often enough that the second
+verb is dropped. This is what :mod:`synthmotion.semantics.paraphrase` and
+`synthmotion-prompt-search` exist for.
+
+But the search also showed how *not* to over-apply this: `march` and
+`turn_in_place` scored 3/3 on every variant at 100 steps. They were never
+phrasing problems — they were step-count problems. **Search prompts only after
+fixing sampling, or you will "fix" prompts that were never broken.**
+
+### Cause 3 — not the model. ARDY is not yet justified.
+
+Kimodo performs every basic action asked of it in isolation. What it will not do
+is *compose*: asked for a deep squat and a jump in one 3 s prompt, it does one or
+the other. Across 8 phrasings × 3 seeds, the best `jump_squat` variant scored
+1/3, and the failures alternate between "no jump out of the squat" and "no squat
+before the jump". Expressed as two phases instead, the same content works — the
+`squat → jump_vertical` composite passes its jump phase cleanly at 100 steps.
+
+So the composition limit has a structural answer inside Kimodo (phases, and the
+constraint API), and switching models should be justified by a measured ceiling,
+not by frustration with a mis-tuned pipeline. See §9 for when ARDY *would* be the
+right call.
+
+### Four validator bugs that human review exposed
+
+Every one was a check that could not fail:
+
+1. **"returns to standing" used `root_height_ratio_max`** over the phase window,
+   which the *initial* standing pose already satisfies. Vacuous for any clip
+   that starts upright. Now `root_height_ratio_end`.
+2. **"bends forward" used only a peak pitch**, which a clip that begins already
+   folded over reaches just as well. Added `torso_pitch_start_deg` and
+   `torso_pitch_range_deg`, and a "starts upright" check.
+3. **march's knee-lift floor was 0.60**, but a *standing* pose reads 0.506 and a
+   walk 0.52. The check sat barely above doing nothing. A real high-knee march
+   reads 0.84; the bound is now 0.75.
+4. **Nothing bounded jump amplitude**, so a hard knee tuck (feet up to 0.93 ×
+   leg length) passed a prompt that said "lands on both feet". Added
+   `apex_clearance_ratio` with a 0.55 warning bound.
+
+Re-validating the *same 13 motions* with the corrected catalog moved
+validator/human agreement from **10/13 to 13/13**. That number is a fit, not a
+generalisation estimate — the thresholds were set on those clips. It does show
+the loop works: a reviewer's sentence became a measurable bound.
+
+### A fifth, structural: some expectations are about the phase *boundary*
+
+`squat` requires "returns to standing", which is right when the squat ends the
+clip and wrong in `squat → jump_vertical`, where standing back up first is
+exactly what was *not* asked. `Expectation.terminal_only` now marks checks that
+apply only to the last phase. Expect more of these as composites grow.
+
+---
+
 ## 8. The text encoder
 
 **Resolved 2026-08-30.** Access to `meta-llama/Meta-Llama-3-8B-Instruct` was
@@ -498,38 +593,97 @@ produces are tagged `stub_text_encoder: True` and follow no prompt.
 
 ## 9. What remains
 
-Roughly in dependency order.
+Ordered by evidence, not by ambition. §7c is the input to this list.
 
-1. **Threshold tuning from review data.** The highest-value next step and the
-   cheapest. Review a few hundred clips, export with
-   `synthmotion-review <batch> --export reviews.json`, and move the catalog
-   thresholds where humans and the validator disagree. `--revalidate` re-checks a
-   batch without regenerating.
-2. **Prompt repair.** Review comments and `missing_action` / `wrong_action` tags
-   say which phrasings the model does not follow. Feeding that back into the
-   catalog templates (and possibly alternative phrasings per action) is the other
-   half of the loop. Currently manual.
-3. **Retargeting** — SOMA 77 to a renderer-compatible avatar rig. Expect an
+### Now — cheap, and each one is measured
+
+1. **Re-run the corpus at 100 steps and re-review.** Every human label so far
+   was collected on 30-step clips, so the review store describes a pipeline that
+   no longer exists. This is the prerequisite for everything below: current
+   labels are the only way to know what is still broken.
+2. **Prompt search on the actions that still fail.** `synthmotion-prompt-search
+   <action> --seeds 0 1 2 3 4 5`. Run it *after* step 1, never before — it will
+   otherwise attribute sampling defects to phrasing. Promote a winner to
+   `template` only when it holds over ≥6 seeds; park weaker candidates in
+   `alt_templates`.
+3. **Threshold tuning from review disagreements.** `mislabelled` means move the
+   bound; `missing_action` / `wrong_action` means fix the prompt. Four bounds
+   were already corrected this way (§7c) — the mechanism works, the sample is
+   just tiny.
+4. **Generate-many, keep-the-best.** Walking at 30 steps was a coin flip per
+   seed, and even at 100 steps composites are not deterministic wins. The
+   validator is an accept/reject oracle, so yield matters more than per-sample
+   quality: generate N seeds per spec, keep those that pass, record the yield per
+   action. Yield is also the honest measure of whether a model change is needed.
+
+### Next — the structural fix for composition
+
+5. **Wire up Kimodo's constraints.** `KimodoMotionGenerator` still passes
+   `constraint_lst=[]`. The API offers `Root2DConstraintSet` (root x/z path, and
+   optionally heading, per frame), `FullBodyConstraintSet` (keyframe poses) and
+   `EndEffectorConstraintSet`. This is the answer to the composition limit and to
+   several review complaints at once:
+   * "turn in place" drifting across the floor → pin root x/z.
+   * "turns left but keeps walking in the old direction" → constrain heading.
+   * clips that *start* already squatting or bent → keyframe frame 0 to a
+     standing pose.
+   Poses for keyframes should be harvested from clips the validator *and* a human
+   accepted, which keeps provenance clean and needs no external assets.
+   Note two upstream footguns: `constraint_lst` is a **flat** list (not nested
+   per sample) despite the transition code building nested lists internally, and
+   `Root2DConstraintSet` takes `[0, 1]` of a 3-vector — pass an already-2D
+   `(x, z)` tensor rather than the full `smooth_root_pos`.
+
+   Probed directly against the loaded model ("A person turns to the left in
+   place.", 3 s, 100 steps, root x/z pinned to the origin on every frame):
+
+   | seed | travel free → pinned | turn free → pinned |
+   | --- | --- | --- |
+   | 0 | 0.042 → 0.002 m | 99.6° → 87.8° |
+   | 1 | 0.106 → 0.028 m | 97.4° → 92.5° |
+   | 2 | 0.188 → 0.044 m | 101.0° → 80.5° |
+
+   The constraint holds and the semantic content survives, at a small cost in
+   turn magnitude. This is a mechanical proof that the API works through our
+   skeleton — not a rescue, since `turn_in_place` already behaves at 100 steps.
+   The case worth constraining is the composite (`walk → turn → walk`), which is
+   still untested.
+6. **Composition-aware expectations.** `Expectation.terminal_only` exists; the
+   general problem does not stop there. Checks about how a phase *enters* (start
+   pose matching the previous phase's end) are still unwritten.
+
+### Later — unchanged from before
+
+7. **Retargeting** — SOMA 77 to a renderer-compatible avatar rig. Expect an
    up-axis change (Y-up to Z-up) here or at the renderer.
-4. **Renderer interface + Omniverse Replicator** — scenes, avatars, lighting,
-   cameras, randomisation.
-5. **Ground-truth extraction** — RGB, depth, segmentation, 2D/3D pose,
+8. **Renderer interface + Omniverse Replicator.**
+9. **Ground-truth extraction** — RGB, depth, segmentation, 2D/3D pose,
    visibility, calibration, motion vectors.
-6. **Dataset writer** — the final format, still undecided. Deliberately not
-   designed yet; NPZ and the batch index are interchange artifacts, not a
-   commitment.
-7. **Kimodo constraints** — the model accepts keyframe poses, end-effector
-   targets and 2D paths. `KimodoMotionGenerator` still passes an empty constraint
-   list. Wiring these up is how to get controlled variation (same action,
-   prescribed trajectory) instead of pure sampling, and would fix cases like
-   "turn in place" drifting across the floor.
-8. **Text embedding cache / encoder service** — see §8. Needed before any
-   dataset-scale run; not needed for prompt iteration. The service config path
-   (`text_encoder_mode="api"`) exists but is untested.
-9. **Catalog breadth.** 47 actions is a solid base, not a foundation-model
-   taxonomy. Growth should be driven by what the validator and reviewers show the
-   model can actually perform — adding actions Kimodo cannot do produces failed
-   clips, not data.
+10. **Dataset writer** — format still undecided, deliberately.
+11. **Text embedding cache / encoder service** — needed before any dataset-scale
+    run. The service config path (`text_encoder_mode="api"`) exists but is
+    untested. Note that the search and batch loops re-encode the same prompt for
+    every seed, which a cache would make free.
+12. **Catalog breadth.** 47 actions is a base, not a foundation-model taxonomy.
+    Grow it from what the validator shows Kimodo can actually perform.
+
+### When to switch models
+
+ARDY (`nv-tlabs/ardy`) is the natural successor and the same lab: Apache-2.0
+code, NVIDIA Open Model Agreement weights (same commercial terms as Kimodo), the
+same LLM2Vec/Llama-3 text encoder, and an output format we already handle. Its
+draw is autoregressive generation with **long-horizon kinematic constraints and
+online prompting**, which targets exactly the composition limit measured in §7c.
+Two reasons it is not the move today: its SOMA skeleton is listed as upcoming
+(the released variants are Core and Unitree G1), and no measured Kimodo ceiling
+justifies the port yet.
+
+**The trigger to revisit:** after steps 1–5, if per-action yield for composites
+stays low with constraints applied, that is a real ceiling and ARDY becomes the
+right call. The generator interface exists precisely so this is a backend swap
+rather than a rewrite — `MotionSequence` and the whole validation stack are
+backend-agnostic, and the skeleton abstraction resolves anatomy by hierarchy
+rather than joint names, so a different skeleton should port.
 
 ---
 

@@ -44,7 +44,9 @@ src/synthmotion/
 │   ├── spec.py              SemanticMotionSpec, MotionPhase
 │   ├── taxonomy.py          ActionDefinition, AttributeAxis, Expectation, ActionCatalog
 │   ├── catalog.py           the 47-action catalog (data)
-│   └── corpus.py            combinatorial expansion into specs
+│   ├── corpus.py            combinatorial expansion into specs
+│   ├── paraphrase.py        meaning-preserving prompt rewrites
+│   └── search.py            rank phrasings by validator score
 ├── validation/              ── did we get it? ──
 │   ├── signals.py           Anatomy, SignalSeries, compute_signals
 │   ├── report.py            Finding, PhaseReport, ValidationReport, Verdict
@@ -65,7 +67,8 @@ src/synthmotion/
 └── cli/
     ├── _common.py           shared args and error handling
     ├── preflight.py  generate.py  demo.py
-    └── corpus.py     batch.py     review.py
+    ├── corpus.py     batch.py     review.py
+    └── prompt_search.py
 ```
 
 Import direction: `semantics/` knows nothing about `validation/` (only the
@@ -299,11 +302,18 @@ repo is unavailable.
         │                      └──── expectations ────▶ MotionValidator
         │                                                          │
         │                                              ValidationReport
-        │                                                          │
-        │                                                    review app
-        │                                                          │
-        └──────────── threshold / phrasing changes ◀────── ReviewRecord
+        │                                              │           │
+        │                          prompt search ◀─────┘     review app
+        │                                    │                     │
+        └── phrasing changes ◀───────────────┘   threshold changes ─┘
+                                                     ◀── ReviewRecord
 ```
+
+Two feedback edges, and they are not interchangeable. The **prompt search** edge
+is automatic and closes on the validator alone: it can tell that a phrasing is
+not being followed, but never that a *check* is wrong. The **review** edge needs
+a human, because only a person can say "the motion is fine, your threshold is
+wrong" — which is what the `mislabelled` tag means and why it exists.
 
 **Phase windows.** `MotionGenerationRequest.segments` carries one prompt segment
 per phase; the generator records each segment's `start_frame`/`end_frame` in
@@ -320,6 +330,27 @@ that is what keeps a missing measurement out of the "clean" pile.
 `descendants`, so a knee is found positionally on the ankle→root chain and the
 chest as the deepest common ancestor of the wrists. Adding a skeleton means
 populating the semantic groups, not editing the signals.
+
+## Prompt search
+
+`semantics/paraphrase.py` rewrites a rendered prompt; `semantics/search.py`
+scores each rewrite by generating it over several seeds and validating with the
+action's own expectations.
+
+The invariant that makes it safe is **meaning preservation**. Variants may
+change the subject, make sequencing explicit, or append an outcome the verb
+already entails; no rule removes a modifier. If a variant could drop "deep" from
+"deep squat" it would score better by asking for less, and the search would
+become a way to launder bad labels rather than repair prompts. A unit test
+asserts this directly.
+
+`ActionDefinition.alt_templates` holds hand-written alternatives for rewrites the
+regex rules cannot reach — a different verb, a restructured clause. They take
+the same placeholders and are validated at construction exactly like `template`,
+so an alternative cannot quietly ask for something different.
+
+Ranking prefers the baseline on a tie, then fewer rewrites, so noise alone never
+proposes catalog churn. `ActionSearchResult.improved` requires a strict gain.
 
 ## Review app
 

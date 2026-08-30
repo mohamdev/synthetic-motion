@@ -37,6 +37,7 @@ synthmotion-preflight = "synthmotion.cli.preflight:main"
 synthmotion-corpus = "synthmotion.cli.corpus:main"
 synthmotion-batch = "synthmotion.cli.batch:main"
 synthmotion-review = "synthmotion.cli.review:main"
+synthmotion-prompt-search = "synthmotion.cli.prompt_search:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

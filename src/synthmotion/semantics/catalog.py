@@ -187,7 +187,7 @@ ACTIONS: tuple[ActionDefinition, ...] = (
         "A person marches in place lifting the knees high{arms}.",
         speed_range=(0.0, 0.8),
         axes=(ARMS,),
-        extra=(E("knee_lift_ratio_max", minimum=0.60, describes="high knee lift", severity=S.WARNING),),
+        extra=(E("knee_lift_ratio_max", minimum=0.75, describes="high knee lift", severity=S.WARNING),),
     ),
     _locomotion(
         "tiptoe",
@@ -234,6 +234,12 @@ ACTIONS: tuple[ActionDefinition, ...] = (
             E("apex_clearance_m", minimum=0.04, describes="both feet leave the ground"),
             E("travel_m", maximum=0.9, describes="jump is vertical, not travelling"),
             E("root_height_ratio_min", maximum=0.90, describes="crouch before takeoff", severity=S.WARNING),
+            E(
+                "apex_clearance_ratio",
+                maximum=0.55,
+                describes="lands on both feet rather than tucking the knees up",
+                severity=S.WARNING,
+            ),
         ),
         typical_seconds=3.0,
     ),
@@ -266,6 +272,17 @@ ACTIONS: tuple[ActionDefinition, ...] = (
         conditional={
             ("depth", "deep"): (E("root_height_ratio_min", maximum=0.58, describes="deep squat"),),
         },
+        # Candidates, not yet promoted. Measured over 3 seeds, the baseline scored
+        # 0/3 and "..., then jumps up into the air" scored 1/3 -- a real gain but
+        # noise-level at n=3, so it stays here until a longer run confirms it. The
+        # terser second form jumped in 4/4 samples in a standalone A/B, but with a
+        # shallower squat: the model appears to trade the two off within one
+        # 3 s prompt, which is why the composite `squat -> jump_vertical` is the
+        # more reliable way to ask for this. See PROJECT_CONTEXT.md section 7c.
+        alt_templates=(
+            "A person drops into a {depth}squat, then jumps up into the air{arms}.",
+            "A person does a {depth}squat{arms}, then jumps up into the air.",
+        ),
         typical_seconds=3.0,
     ),
     ActionDefinition(
@@ -317,7 +334,13 @@ ACTIONS: tuple[ActionDefinition, ...] = (
         axes=(DEPTH, SPEED, ARMS),
         expectations=(
             E("root_height_ratio_min", maximum=0.80, describes="squat depth"),
-            E("root_height_ratio_max", minimum=0.88, describes="returns to standing", severity=S.WARNING),
+            E(
+                "root_height_ratio_end",
+                minimum=0.88,
+                describes="returns to standing",
+                severity=S.WARNING,
+                terminal_only=True,
+            ),
             *STATIONARY,
             *GROUNDED,
         ),
@@ -432,6 +455,8 @@ ACTIONS: tuple[ActionDefinition, ...] = (
         expectations=(
             E("torso_pitch_max_deg", minimum=25, describes="bends forward"),
             E("torso_pitch_max_deg", minimum=45, describes="a full forward hinge", severity=S.WARNING),
+            E("torso_pitch_start_deg", maximum=20, describes="starts upright"),
+            E("torso_pitch_range_deg", minimum=20, describes="actually hinges during the clip"),
             E(
                 "root_height_ratio_min",
                 minimum=0.60,

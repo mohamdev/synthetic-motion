@@ -257,6 +257,35 @@ synthmotion-review outputs/batch01 --export outputs/batch01/reviews.json
 Reports verdict counts, tag counts, and how often the human and the validator
 disagreed. Disagreements are the signal worth acting on.
 
+### 5. Search for a better phrasing
+
+When review says the model did the wrong thing (`missing_action`, `wrong_action`)
+rather than that the check was wrong (`mislabelled`), the fix is usually the
+prompt, not the threshold:
+
+```bash
+synthmotion-prompt-search jump_squat --seeds 0 1 2 --dry-run   # what it would try
+synthmotion-prompt-search jump_squat march --seeds 0 1 2 -v
+```
+
+It generates every meaning-preserving rewrite of the action's own prompt, scores
+each with that action's own expectations, and ranks them. Nothing is written back
+to the catalog — it prints the winner and leaves the edit to you.
+
+Two rules keep this honest:
+
+- **Variants never drop a modifier.** A rewrite that turned "deep squat" into
+  "squat" would raise the pass rate by asking for less, which is label
+  corruption, not prompt repair.
+- **Run it after fixing sampling, never before.** At 30 denoising steps `march`
+  and `turn_in_place` looked like prompt failures; at 100 they score 3/3 on every
+  phrasing. Searching first would have "fixed" prompts that were never broken.
+
+Confirm a winner over at least six seeds before promoting it to `template` in
+[catalog.py](src/synthmotion/semantics/catalog.py). Weaker candidates belong in
+that action's `alt_templates`, which the search tries alongside the generated
+ones.
+
 ### Validation, briefly
 
 Verdicts are **PASS / SUSPECT / FAIL**:
